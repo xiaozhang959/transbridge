@@ -1,5 +1,8 @@
 # 操作系统生成的文件
 .DS_Store
+.env
+.env.local
+.env.production
 Thumbs.db
 
 config_maas.yml

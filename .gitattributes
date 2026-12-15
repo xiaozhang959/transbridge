@@ -1,0 +1,3 @@
+.env export-ignore
+config_transbrige*.yml export-ignore
+.DS_Store export-ignore
