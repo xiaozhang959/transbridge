@@ -5,7 +5,7 @@ server:
 providers:
   - provider: "openai"
     api_url: "http://127.0.0.1:9090/v1/chat/completions"
-    api_key: "REDACTED_EXAMPLE"
+    api_key: "${PROVIDER_1_API_KEY}"
     timeout: 60
     is_default: true
     models:
@@ -41,14 +41,14 @@ openai:
     enabled: true                   # 是否启用 OpenAI 兼容接口
     path: "/v1"                     # API 路径前缀
     auth_tokens:                    # 允许的认证令牌列表
-      - "REDACTED_EXAMPLE"
+      - "${TRANSBRIDGE_CLIENT_TOKEN}"
 
 
 
 # config.example.yml 添加认证配置
 transapi:
   tokens:
-    - "REDACTED_EXAMPLE"
+    - "${TRANSBRIDGE_CLIENT_TOKEN}"
 
 log:
   enabled: true

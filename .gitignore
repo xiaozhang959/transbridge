@@ -55,3 +55,5 @@ coverage.out
 
 # 本地合并临时目录
 合并/
+.env.*
+!.env.vercel.example
