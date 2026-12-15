@@ -2,9 +2,9 @@ package translator
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"time"
@@ -17,7 +17,6 @@ type OllamaTranslator struct {
 	model      string
 	timeout    time.Duration
 	httpClient *http.Client
-	retryTimes int
 }
 
 // OllamaRequest 定义 Ollama API 请求结构
@@ -48,12 +47,14 @@ func NewOllamaTranslator(apiURL, model string, timeout int) *OllamaTranslator {
 		model:      model,
 		timeout:    time.Duration(timeout) * time.Second,
 		httpClient: &http.Client{Timeout: time.Duration(timeout) * time.Second},
-		retryTimes: 2,
 	}
 }
 
 // Translate 实现翻译接口
 func (t *OllamaTranslator) Translate(promptTemplate, text, sourceLang, targetLang string) (string, error) {
+	return t.TranslateWithContext(context.Background(), promptTemplate, text, sourceLang, targetLang)
+}
+func (t *OllamaTranslator) TranslateWithContext(ctx context.Context, promptTemplate, text, sourceLang, targetLang string) (string, error) {
 	slang, _ := utils.GetLanguageName(sourceLang)
 	tlang, _ := utils.GetLanguageName(targetLang)
 
@@ -79,35 +80,20 @@ func (t *OllamaTranslator) Translate(promptTemplate, text, sourceLang, targetLan
 		return "", fmt.Errorf("failed to marshal request: %w", errVar)
 	}
 
-	req, errVar := http.NewRequest("POST", t.apiURL, bytes.NewBuffer(jsonData))
+	req, errVar := http.NewRequestWithContext(ctx, "POST", t.apiURL, bytes.NewBuffer(jsonData))
 	if errVar != nil {
 		return "", fmt.Errorf("failed to create request: %w", errVar)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
-	var resp *http.Response
-	//var err error
-	for attempt := 0; attempt <= t.retryTimes; attempt++ {
-		resp, err = t.httpClient.Do(req)
-		if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
-			break
-		}
-		if resp != nil {
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-		}
-		backoff := time.Duration(200*(1<<attempt)) * time.Millisecond
-		time.Sleep(backoff)
-	}
+	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return "", err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+		return "", StatusError(resp.StatusCode)
 	}
 
 	var ollamaResp OllamaResponse

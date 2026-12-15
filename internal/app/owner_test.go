@@ -1,0 +1,200 @@
+package app
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTelegramOwner(t *testing.T) {
+	port := os.Getenv("TEST_REDIS_PORT")
+	if port == "" {
+		t.Skip("isolated redis required")
+	}
+	calls := make(chan string, 40)
+	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls <- r.URL.Path + " " + string(body)
+		if strings.HasSuffix(r.URL.Path, "answerCallbackQuery") {
+			fmt.Fprint(w, `{"ok":true,"result":true}`)
+		} else {
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":42}}`)
+		}
+	}))
+	defer tg.Close()
+	stamp := time.Now().UnixNano()
+	bot := fmt.Sprint("fixture", stamp)
+	key := strings.Repeat("z", 38)
+	for k, v := range map[string]string{"VERCEL": "1", "STATE_BACKEND": "redis", "REDIS_HOST": "127.0.0.1", "REDIS_CACHE_PORT": port, "TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_USERNAME": "demo", "TELEGRAM_BOT_TOKEN": bot, "TELEGRAM_API_BASE_URL": tg.URL, "TELEGRAM_WEBHOOK_SECRET": "fixture-hook", "TELEGRAM_SUPER_ADMIN_ID": "123", "TELEGRAM_ADMIN_ORIGIN": "https://test.example", "CHANNEL_MASTER_KEY": key, "PROVIDER_1_API_URL": fmt.Sprintf("https://example.invalid/%d", stamp), "TELEGRAM_ALLOWED_USER_IDS": "[321]", "ADMIN_TOKEN": strings.Repeat("a", 36)} {
+		t.Setenv(k, v)
+	}
+	app := func() *App {
+		a, e := New(t.TempDir()+"/config.yml", Options{Serverless: true})
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { a.Close(context.Background()) })
+		return a
+	}
+	a, b := app(), app()
+	post := func(target *App, path, body string, auth bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "https://test.example"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if auth {
+			r.Header.Set("X-Telegram-Bot-Api-Secret-Token", "fixture-hook")
+		}
+		w := httptest.NewRecorder()
+		target.Handler.ServeHTTP(w, r)
+		return w
+	}
+	msg := func(id int, kind string) string {
+		return fmt.Sprintf(`{"message":{"message_id":1,"from":{"id":%d},"chat":{"id":%d,"type":%q},"text":"/admin"}}`, id, id, kind)
+	}
+	drain := func() string {
+		var s string
+		for len(calls) > 0 {
+			s += <-calls
+		}
+		return s
+	}
+	if post(a, "/telegram/webhook", msg(123, "private"), false).Code != 401 {
+		t.Fatal("unsigned")
+	}
+	for _, body := range []string{msg(321, "private"), msg(123, "group")} {
+		post(a, "/telegram/webhook", body, true)
+		if strings.Contains(drain(), "inline_keyboard") {
+			t.Fatal("unauthorized panel")
+		}
+	}
+	post(a, "/telegram/webhook", msg(123, "private"), true)
+	panel := drain()
+	if !strings.Contains(panel, "inline_keyboard") || !strings.Contains(panel, "新增接口") {
+		t.Fatal("no private owner panel")
+	}
+	ticket := regexp.MustCompile(`/tg/channel\?ticket=([0-9a-f]{48})`).FindStringSubmatch(panel)[1]
+	click := func(id int, data string) string {
+		post(b, "/telegram/webhook", fmt.Sprintf(`{"callback_query":{"id":"abc","from":{"id":%d},"message":{"message_id":42,"chat":{"type":"private","id":123}},"data":%q}}`, id, data), true)
+		return drain()
+	}
+	toggle := func(s string) string {
+		matches := regexp.MustCompile(`tb:pref:(?:on|off):[a-f0-9]{32}`).FindString(s)
+		if matches == "" {
+			t.Fatal("no preference button")
+		}
+		return matches
+	}
+	first := toggle(panel)
+	if !strings.Contains(click(123, first), "自动翻译：开启") {
+		t.Fatal("did not enable")
+	}
+	second := toggle(click(123, "tb:home"))
+	if !strings.Contains(click(123, second), "自动翻译：关闭") {
+		t.Fatal("did not disable")
+	}
+	click(123, first)
+	if !strings.Contains(click(123, "tb:home"), "自动翻译：关闭") {
+		t.Fatal("stale preference button")
+	}
+	if out := click(321, "tb:list:0"); !strings.Contains(out, "answerCallbackQuery") || strings.Contains(out, "editMessageText") {
+		t.Fatal("callback bypass")
+	}
+	if out := click(123, "tb:list:0"); !strings.Contains(out, "editMessageText") || !strings.Contains(out, "gpt-4o-mini") {
+		t.Fatal("missing list")
+	}
+	ctx := context.Background()
+	old, e := b.translationService.Snapshot(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	init := func(id int, age int64) string {
+		v := url.Values{}
+		v.Set("auth_date", strconv.FormatInt(time.Now().Unix()-age, 10))
+		v.Set("user", fmt.Sprintf(`{"id":%d}`, id))
+		v.Set("query_id", fmt.Sprint(stamp))
+		m := hmac.New(sha256.New, []byte("WebAppData"))
+		m.Write([]byte(bot))
+		h := hmac.New(sha256.New, m.Sum(nil))
+		fmt.Fprintf(h, "auth_date=%s\nquery_id=%s\nuser=%s", v.Get("auth_date"), v.Get("query_id"), v.Get("user"))
+		v.Set("hash", fmt.Sprintf("%x", h.Sum(nil)))
+		return v.Encode()
+	}
+	apiKey := "private-upstream-fixture"
+	submit := func(raw, endpoint string) int {
+		body, _ := json.Marshal(map[string]string{"ticket": ticket, "init": raw, "url": endpoint, "key": apiKey, "models": "alpha,beta"})
+		w := post(a, "/tg/channel", string(body), false)
+		if strings.Contains(w.Body.String(), apiKey) {
+			t.Fatal("key leaked")
+		}
+		return w.Code
+	}
+	if !strings.Contains(panel, "/admin/?ticket=") {
+		t.Fatal("missing owner-only web panel")
+	}
+	webTicket := regexp.MustCompile(`/admin/\?ticket=([0-9a-f]{48})`).FindStringSubmatch(panel)[1]
+	webAuth := func(s string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"ticket": webTicket, "init": s})
+		return post(a, "/admin/session", string(body), false)
+	}
+	routes := func(bearer string) int {
+		req := httptest.NewRequest("GET", "https://test.example/admin/routes", nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		b.Handler.ServeHTTP(w, req)
+		return w.Code
+	}
+	if routes(os.Getenv("ADMIN_TOKEN")) != 401 || webAuth(init(321, 0)).Code != 401 {
+		t.Fatal("owner bypass")
+	}
+	webInit := init(123, 1)
+	res := webAuth(webInit)
+	var session struct{ Bearer string }
+	json.Unmarshal(res.Body.Bytes(), &session)
+	if res.Code != 200 || session.Bearer == "" || routes(session.Bearer) != 200 || webAuth(webInit).Code == 200 {
+		t.Fatal("owner web login or replay failed")
+	}
+	good := init(123, 0)
+	endpoint := "https://relay.example/v1"
+	for _, v := range []string{init(321, 0), init(123, 600), good + "x", ""} {
+		if submit(v, endpoint) != 401 {
+			t.Fatal("initData bypass")
+		}
+	}
+	if submit(good, "https://127.0.0.1/v1") != 400 {
+		t.Fatal("private IP accepted")
+	}
+	if code := submit(good, endpoint); code != 200 {
+		t.Fatal("create", code)
+	}
+	if submit(good, endpoint) == 200 {
+		t.Fatal("replay")
+	}
+	s, e := b.translationService.Snapshot(ctx)
+	if e != nil || len(s.Channels) != len(old.Channels)+1 || len(s.Routes) != len(old.Routes)+2 || !s.Routes[len(s.Routes)-1].Disabled {
+		t.Fatal("bad catalog", e)
+	}
+	if strings.Contains(fmt.Sprint(s), apiKey) {
+		t.Fatal("exposed")
+	}
+	if v := click(123, "tb:flip:0:"+old.Version[:16]); !strings.Contains(v, "刷新") {
+		t.Fatal("stale action")
+	}
+	action := "tb:flip:0:" + s.Version[:16]
+	click(123, action)
+	click(123, action)
+	snap, e := a.translationService.Snapshot(ctx)
+	if e != nil || !snap.Routes[0].Disabled {
+		t.Fatal("toggle lost on replay")
+	}
+}

@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"transbridge/api/deeplx/translate_handler"
@@ -32,6 +35,7 @@ type App struct {
 	cache              cache.Cache
 	translationService *service.TranslationService
 	modelManager       *translator.ModelManager
+	state              *cache.RedisCache
 }
 
 // New 从配置文件初始化应用。该函数不启动监听，便于本地服务和 Vercel 复用。
@@ -74,13 +78,36 @@ func New(configFile string, opts Options) (*App, error) {
 
 	translationService := service.NewTranslationService(modelManager, cacheImpl, translLogger)
 
-	bot, err := telegrambot.NewWithState(cfg.Telegram, translationService, cfg.Prompt.Template, cacheImpl)
+	// Prefer a dedicated Redis client even with tiered or disabled translation cache.
+	var state *cache.RedisCache
+	mode := strings.TrimSpace(os.Getenv("STATE_BACKEND"))
+	if mode == "" && slices.Contains(cfg.Cache.Types, "redis") {
+		mode = "redis"
+	}
+	if mode != "" && mode != "memory" && mode != "redis" {
+		return nil, fmt.Errorf("invalid STATE_BACKEND")
+	}
+	var preferences cache.Cache
+	if mode == "redis" {
+		r := cfg.Cache.Redis
+		state = cache.NewRedisCache(cache.RedisCacheOptions{Host: r.Host, Port: r.Port, Password: r.Password, DB: r.DB, TLS: r.TLS})
+		preferences = state
+		translationService.UseRedis(state)
+		translationService.SetMasterKey(strings.TrimSpace(os.Getenv("CHANNEL_MASTER_KEY")))
+	} else if cfg.Telegram.Enabled {
+		log.Print("WARNING: temporary Telegram preferences; set STATE_BACKEND=redis for persistence")
+	}
+	if opts.Serverless && cfg.Telegram.Enabled && strings.TrimSpace(cfg.Telegram.WebhookSecret) == "" {
+		log.Print("Telegram webhook disabled: set TELEGRAM_WEBHOOK_SECRET")
+	}
+	bot, err := telegrambot.NewWithState(cfg.Telegram, translationService, cfg.Prompt.Template, preferences)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize telegram bot: %w", err)
 	}
 
 	app := &App{
 		Config:             cfg,
+		state:              state,
 		TelegramBot:        bot,
 		translationLogger:  translLogger,
 		cache:              cacheImpl,
@@ -98,13 +125,16 @@ func (a *App) HTTPServer() *http.Server {
 		Addr:         fmt.Sprintf("%s:%d", a.Config.Server.Host, a.Config.Server.Port),
 		Handler:      a.Handler,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		WriteTimeout: 40 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 }
 
 // Close 释放本地常驻服务使用的资源。
 func (a *App) Close(ctx context.Context) error {
+	if a.state != nil {
+		defer a.state.Close(ctx)
+	}
 	if a.translationLogger != nil {
 		if err := a.translationLogger.Close(); err != nil {
 			return err
@@ -118,6 +148,8 @@ func (a *App) Close(ctx context.Context) error {
 
 func (a *App) setupMux() http.Handler {
 	mux := http.NewServeMux()
+	a.registerAdmin(mux)
+	a.registerMini(mux)
 
 	mux.HandleFunc("/",
 		middleware.Chain(
@@ -181,7 +213,7 @@ func (a *App) setupMux() http.Handler {
 		)
 	}
 
-	if a.TelegramBot != nil {
+	if a.TelegramBot != nil && strings.TrimSpace(a.Config.Telegram.WebhookSecret) != "" {
 		mux.HandleFunc("/telegram/webhook",
 			middleware.Chain(
 				a.TelegramBot.HandleWebhook,
@@ -573,7 +605,7 @@ const homePageHTML = `<!doctype html>
     </section>
 
     <section class="features">
-      <article class="feature"><b>多模型加权</b><p>支持多个 OpenAI 兼容模型按权重分发，便于成本和质量平衡。</p></article>
+      <article class="feature"><b>翻译路由</b><p>优先使用首选模型，故障时冷却并尝试备用模型。</p></article>
       <article class="feature"><b>缓存友好</b><p>内存缓存开箱即用，也可以接入 Redis 保存跨实例状态。</p></article>
       <article class="feature"><b>Serverless Ready</b><p>可部署到 Vercel，Telegram Bot 使用 webhook 模式接收消息。</p></article>
     </section>

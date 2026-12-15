@@ -66,7 +66,8 @@ func (h *OpenAIHandler) HandleChatCompletion(w http.ResponseWriter, r *http.Requ
 	// 获取模型
 	model, err := h.modelManager.GetModel(providerName, modelName)
 	if err != nil {
-		model = h.modelManager.GetDefaultModel()
+		h.sendError(w, "Unknown model", "invalid_model", http.StatusBadRequest)
+		return
 	}
 
 	// 尝试获取 OpenAI 翻译器
@@ -77,6 +78,7 @@ func (h *OpenAIHandler) HandleChatCompletion(w http.ResponseWriter, r *http.Requ
 	}
 
 	// 创建聊天完成实例
+	req.Model = modelName
 	chatCompletion := translator.NewOpenAIChatCompletion(openaiTranslator)
 
 	// 处理请求
@@ -127,8 +129,8 @@ func (h *OpenAIHandler) HandleListModels(w http.ResponseWriter, r *http.Request)
 // parseModelIdentifier 从模型标识符解析提供商和模型名称
 // 例如: "openai/gpt-3.5-turbo" -> ("openai", "gpt-3.5-turbo")
 func (h *OpenAIHandler) parseModelIdentifier(modelID string) (provider, model string) {
-	parts := strings.Split(modelID, "/")
-	if len(parts) != 2 {
+	parts := strings.SplitN(modelID, "/", 2)
+	if len(parts) != 2 || (parts[0] != "openai" && parts[0] != "ollama") {
 		return "", modelID // 如果没有提供商前缀，假设是默认提供商的模型
 	}
 	return parts[0], parts[1]

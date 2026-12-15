@@ -1,9 +1,12 @@
 package config
 
 import (
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v2"
 )
@@ -96,6 +99,9 @@ type TransAPI struct {
 }
 
 type TelegramConfig struct {
+	OwnerID            int64   `yaml:"-"`
+	AdminOrigin        string  `yaml:"-"`
+	ChannelCreation    bool    `yaml:"-"`
 	Enabled            bool    `yaml:"enabled"`
 	BotToken           string  `yaml:"bot_token"`
 	BotUsername        string  `yaml:"bot_username"`
@@ -107,12 +113,14 @@ type TelegramConfig struct {
 	APIBaseURL         string  `yaml:"api_base_url"`
 }
 
-// LoadConfig loads .env from the config directory, then reads YAML and
+// LoadConfig loads .env.local outside Vercel, then reads YAML and
 // expands ${VAR} placeholders with environment variables.
 func LoadConfig(filename string) (*Config, error) {
-	envPath := filepath.Join(filepath.Dir(filename), ".env")
-	if err := loadDotEnvFile(envPath); err != nil {
-		return nil, err
+	if os.Getenv("VERCEL") == "" {
+		envPath := filepath.Join(filepath.Dir(filename), ".env.local")
+		if err := loadDotEnvFile(envPath); err != nil {
+			return nil, err
+		}
 	}
 	applyDefaultEnvValues()
 
@@ -140,7 +148,49 @@ func LoadConfig(filename string) (*Config, error) {
 	clearUnexpandedOptionalString(&config.Telegram.BotUsername)
 	clearUnexpandedOptionalString(&config.Telegram.WebhookSecret)
 
+	if raw := strings.TrimSpace(os.Getenv("TELEGRAM_SUPER_ADMIN_ID")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("invalid TELEGRAM_SUPER_ADMIN_ID")
+		}
+		config.Telegram.OwnerID = id
+	}
+	if raw := strings.TrimRight(strings.TrimSpace(os.Getenv("TELEGRAM_ADMIN_ORIGIN")), "/"); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("invalid TELEGRAM_ADMIN_ORIGIN")
+		}
+		config.Telegram.AdminOrigin = raw
+	}
+	config.Telegram.ChannelCreation = len(strings.TrimSpace(os.Getenv("CHANNEL_MASTER_KEY"))) >= 32
+	if err := addChannels(&config); err != nil {
+		return nil, err
+	}
 	return &config, nil
+}
+
+// Supplemental OpenAI-compatible endpoints for deployments without a YAML editor.
+func addChannels(c *Config) error {
+	for n := 2; n <= 16; n++ {
+		prefix := fmt.Sprintf("PROVIDER_%d_", n)
+		get := func(k string) string { return strings.TrimSpace(os.Getenv(prefix + k)) }
+		endpoint, key, names := get("API_URL"), get("API_KEY"), get("MODELS")
+		if endpoint == "" && key == "" && names == "" {
+			continue
+		}
+		u, e := url.Parse(endpoint)
+		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || key == "" {
+			return fmt.Errorf("%s requires HTTPS API_URL and API_KEY", prefix)
+		}
+		p := ProviderConfig{Provider: "openai", APIURL: endpoint, APIKey: key, Timeout: 20}
+		for _, name := range strings.Split(names, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				p.Models = append(p.Models, ModelConfig{Name: name, Weight: 1})
+			}
+		}
+		c.Providers = append(c.Providers, p)
+	}
+	return nil
 }
 
 func clearUnexpandedOptionalString(value *string) {

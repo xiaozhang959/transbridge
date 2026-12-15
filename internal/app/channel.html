@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TransBridge · 新增接口</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+      body {
+        margin: 0;
+        background: var(--tg-theme-bg-color, #f6f8f7);
+        color: var(--tg-theme-text-color, #172c31);
+        font:
+          16px/1.55 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 510px;
+        margin: auto;
+        padding: 24px 19px 44px;
+      }
+      header {
+        font-weight: 700;
+        color: var(--tg-theme-link-color, #097561);
+      }
+      h1 {
+        font-size: 25px;
+        margin: 8px 0;
+      }
+      p,
+      small {
+        font-size: 14px;
+        color: var(--tg-theme-hint-color, #566e69);
+      }
+      label {
+        display: block;
+        margin: 17px 0 5px;
+        font-weight: 600;
+      }
+      input,
+      textarea,
+      button {
+        display: block;
+        font: inherit;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 13px;
+        border-radius: 12px;
+        background: var(--tg-theme-secondary-bg-color, #fff);
+        border: 1px solid #8ba69e66;
+        color: inherit;
+      }
+      button {
+        margin-top: 18px;
+        background: var(--tg-theme-button-color, #056759);
+        color: var(--tg-theme-button-text-color, white);
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+      }
+      #feedback {
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+        color: var(--tg-theme-destructive-text-color, #a53828);
+      }
+      #feedback.ok {
+        color: var(--tg-theme-link-color, #087158);
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>TransBridge · 仅超级管理员</header>
+      <h1>新增翻译接口</h1>
+      <p>OpenAI 兼容渠道。新模型默认停用，试译通过后再启用，不影响现有流量。</p>
+      <form autocomplete="off">
+        <label for="url">接口地址</label
+        ><input
+          type="url"
+          id="url"
+          placeholder="https://relay.example/v1"
+          required
+          maxlength="512"
+          inputmode="url"
+          autocapitalize="none"
+          spellcheck="false"
+        /><small>支持 HTTPS Base URL 或完整 /chat/completions 地址。</small
+        ><label for="key">API Key</label
+        ><input
+          type="password"
+          id="key"
+          required
+          autocomplete="new-password"
+          maxlength="4096"
+          placeholder="仅发送到你的部署，Redis 加密保存"
+        /><label for="models">模型 ID</label
+        ><textarea
+          rows="3"
+          id="models"
+          required
+          placeholder="每行一个，或用逗号分隔"
+          autocapitalize="none"
+          spellcheck="false"
+        ></textarea
+        ><button id="save" disabled>保存为停用状态</button>
+      </form>
+      <p id="feedback" role="status"></p>
+      <button id="close" hidden>返回机器人</button>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        tg = window.Telegram?.WebApp,
+        init = tg?.initData,
+        ticket = new URLSearchParams(location.search).get("ticket");
+      tg?.ready();
+      tg?.expand();
+      if (!init || !ticket) {
+        $("feedback").textContent =
+          "请从 Telegram 私聊的 /admin 面板打开此页。";
+        document.querySelector("form").hidden = true;
+      } else {
+        $("save").disabled = false;
+      }
+      $("close").onclick = () => tg.close();
+      document.querySelector("form").onsubmit = async (e) => {
+        e.preventDefault();
+        if (!init || !ticket || $("save").disabled) return;
+        $("save").disabled = true;
+        $("feedback").textContent = "正在验证并保存…";
+        try {
+          const res = await fetch("/tg/channel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              init,
+              ticket,
+              url: $("url").value,
+              key: $("key").value,
+              models: $("models").value,
+            }),
+          });
+          if (!res.ok) throw Error((await res.text()).slice(0, 160));
+          if (!(await res.json()).ok) throw Error("请重新核对保存状态");
+          $("key").value = "";
+          e.target.hidden = true;
+          $("feedback").className = "ok";
+          $("feedback").textContent =
+            "接口已保存。返回机器人，点「模型与路由」找到新模型，试译后启用。";
+          $("close").hidden = false;
+        } catch (err) {
+          $("feedback").textContent = err.message;
+          $("save").disabled = false;
+        }
+      };
+    </script>
+  </body>
+</html>

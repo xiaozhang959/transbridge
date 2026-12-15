@@ -80,7 +80,7 @@ func (c *MemoryCache) Get(ctx context.Context, key string) (string, error) {
 
 	// 检查是否过期
 	if item.expireTime != nil && item.expireTime.Before(time.Now()) {
-		delete(c.data, key)
+		// Expired entries are removed by cleanExpired under the write lock.
 		return "", ErrCacheMiss
 	}
 

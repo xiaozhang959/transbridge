@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   transbridge:
     build:
@@ -13,14 +11,22 @@ services:
     container_name: transbridge
     restart: unless-stopped
     ports:
-      - "${PORT:-8080}:8080"
+      - "127.0.0.1:${PORT:-8080}:8080"
     volumes:
-      - ${CONFIG_FILE:-./config.yml}:/app/config.yml
-      - ${LOGS_DIR:-./logs}:/app/logs
+      - ${CONFIG_FILE:-./config.yml}:/root/config/config.yml:ro
+      - ${LOGS_DIR:-./logs}:/root/logs
+    env_file: .env.local
     environment:
       - TZ=Asia/Shanghai
+      - SERVER_PORT=8080
+      - STATE_BACKEND=redis
+      - REDIS_HOST=redis
+      - REDIS_CACHE_PORT=6379
+      - REDIS_TLS=false
+      - REDIS_PASSWORD=
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
     networks:
       - transbridge-network
     # 健康检查
@@ -36,8 +42,7 @@ services:
     image: redis:alpine
     container_name: transbridge-redis
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    expose: ["6379"]
     volumes:
       - redis-data:/data
     networks:

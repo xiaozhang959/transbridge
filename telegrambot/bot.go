@@ -39,6 +39,8 @@ type Bot struct {
 
 	mu            sync.RWMutex
 	lastMessages  map[userChatKey]messageSnapshot
+	autoMu        sync.Mutex
+	autoLast      map[userChatKey]int64
 	autoTranslate map[userChatKey]bool
 	allowedChats  map[int64]struct{}
 	allowedUsers  map[int64]struct{}
@@ -94,6 +96,7 @@ func NewWithState(cfg config.TelegramConfig, translationService *service.Transla
 		username:           strings.TrimPrefix(strings.TrimSpace(cfg.BotUsername), "@"),
 		state:              state,
 		lastMessages:       make(map[userChatKey]messageSnapshot),
+		autoLast:           make(map[userChatKey]int64),
 		autoTranslate:      make(map[userChatKey]bool),
 		allowedChats:       make(map[int64]struct{}),
 		allowedUsers:       make(map[int64]struct{}),
@@ -144,6 +147,10 @@ func (b *Bot) Run(ctx context.Context) error {
 				offset = update.UpdateID + 1
 			}
 
+			if update.Callback != nil {
+				b.callback(ctx, update.Callback)
+				continue
+			}
 			if update.Message == nil {
 				continue
 			}
@@ -175,7 +182,9 @@ func (b *Bot) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if update.Message != nil {
+	if update.Callback != nil {
+		b.callback(r.Context(), update.Callback)
+	} else if update.Message != nil {
 		b.ensureUsernameBestEffort(r.Context())
 		if err := b.handleMessage(r.Context(), update.Message); err != nil {
 			log.Printf("Telegram webhook message handling failed: %v", err)
@@ -250,7 +259,14 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegramMessage) error
 		return nil
 	}
 
-	if !b.isAllowed(sender.ChatID, sender.UserID, sender.SenderChatID) {
+	if b.owner(message, message.From) {
+		b.mu.RLock()
+		name := b.username
+		b.mu.RUnlock()
+		if cmd, _, ok := parseSlashCommand(message.Text, name); ok && cmd == "admin" {
+			return b.panel(ctx, 0, "home")
+		}
+	} else if !b.isAllowed(sender.ChatID, sender.UserID, sender.SenderChatID) {
 		return b.replyUnauthorized(ctx, message, sender)
 	}
 
@@ -259,7 +275,10 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegramMessage) error
 		return nil
 	}
 
-	if command, args, ok := parseSlashCommand(content, b.username); ok {
+	b.mu.RLock()
+	username := b.username
+	b.mu.RUnlock()
+	if command, args, ok := parseSlashCommand(content, username); ok {
 		return b.handleCommand(ctx, message, command, args)
 	}
 
@@ -277,7 +296,11 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegramMessage) error
 
 	b.recordLastMessage(ctx, message)
 
-	if b.isAutoTranslateEnabled(ctx, sender.ChatID, sender.KeyID) {
+	enabled, err := b.auto(ctx, sender.ChatID, sender.KeyID, 0, "status")
+	if err != nil {
+		return b.replyText(ctx, message.Chat.ID, message.MessageID, "自动翻译状态读取失败，已跳过本条。可用 /ts 手动翻译。", false)
+	}
+	if enabled {
 		return b.translateAndReply(ctx, message, content, replyOptions{
 			ReplyToMessageID: message.MessageID,
 			AutoDelete:       true,
@@ -300,13 +323,7 @@ func (b *Bot) handleCommand(ctx context.Context, message *telegramMessage, comma
 		}
 		return b.replyText(ctx, message.Chat.ID, message.MessageID, "这个命令只能在群组中使用。", false)
 	case "auto":
-		sender := resolveSender(message)
-		enabled := b.toggleAutoTranslate(ctx, message.Chat.ID, sender.KeyID)
-		status := "开启"
-		if !enabled {
-			status = "关闭"
-		}
-		return b.replyText(ctx, message.Chat.ID, message.MessageID, fmt.Sprintf("已%s默认翻译当前会话中的消息", status), false)
+		return b.autoCommand(ctx, message, args)
 	case "ts", "translate":
 		return b.handleTranslateCommand(ctx, message, args)
 	default:
@@ -372,11 +389,13 @@ func (b *Bot) handleReplyTrigger(ctx context.Context, message *telegramMessage, 
 }
 
 func (b *Bot) handleMentionTrigger(ctx context.Context, message *telegramMessage, content string) bool {
-	if strings.TrimSpace(b.username) == "" {
+	b.mu.RLock()
+	username := b.username
+	b.mu.RUnlock()
+	if strings.TrimSpace(username) == "" {
 		return false
 	}
-
-	mention := "@" + b.username
+	mention := "@" + username
 	if !strings.Contains(content, mention) {
 		return false
 	}
@@ -595,11 +614,13 @@ func (b *Bot) recordLastMessage(ctx context.Context, message *telegramMessage) {
 		Text:      text,
 	}
 
-	b.mu.Lock()
-	b.lastMessages[key] = snapshot
-	b.mu.Unlock()
-
-	if b.state != nil {
+	if b.state == nil {
+		b.mu.Lock()
+		b.lastMessages[key] = snapshot
+		b.mu.Unlock()
+		return
+	}
+	{
 		data, err := json.Marshal(snapshot)
 		if err == nil {
 			if err := b.state.Set(ctx, stateLastMessageKey(message.Chat.ID, sender.KeyID), string(data), 24*time.Hour); err != nil {
@@ -615,15 +636,11 @@ func (b *Bot) getLastMessage(ctx context.Context, chatID, senderID int64) (messa
 		ChatID:   chatID,
 	}
 
-	b.mu.RLock()
-	value, ok := b.lastMessages[key]
-	b.mu.RUnlock()
-	if ok {
-		return value, true
-	}
-
 	if b.state == nil {
-		return messageSnapshot{}, false
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		value, ok := b.lastMessages[key]
+		return value, ok
 	}
 
 	data, err := b.state.Get(ctx, stateLastMessageKey(chatID, senderID))
@@ -636,63 +653,64 @@ func (b *Bot) getLastMessage(ctx context.Context, chatID, senderID int64) (messa
 		return messageSnapshot{}, false
 	}
 
-	b.mu.Lock()
-	b.lastMessages[key] = snapshot
-	b.mu.Unlock()
-
 	return snapshot, true
 }
 
-func (b *Bot) toggleAutoTranslate(ctx context.Context, chatID, senderID int64) bool {
-	key := userChatKey{
-		SenderID: senderID,
-		ChatID:   chatID,
+// Auto state is authoritative in Redis, never in the translation cache's L1.
+func (b *Bot) auto(ctx context.Context, chatID, senderID, messageID int64, action string) (bool, error) {
+	key := stateAutoTranslateKey(chatID, senderID)
+	if store, ok := b.state.(*cache.RedisCache); ok {
+		return store.Auto(ctx, key, messageID, action)
 	}
-
-	current := b.isAutoTranslateEnabled(ctx, chatID, senderID)
-	next := !current
-
-	b.mu.Lock()
-	b.autoTranslate[key] = next
-	b.mu.Unlock()
-
+	b.autoMu.Lock()
+	defer b.autoMu.Unlock()
+	k := userChatKey{ChatID: chatID, SenderID: senderID}
+	current := b.autoTranslate[k]
 	if b.state != nil {
-		if err := b.state.Set(ctx, stateAutoTranslateKey(chatID, senderID), fmt.Sprintf("%t", next), 30*24*time.Hour); err != nil {
-			log.Printf("save telegram auto translate state failed: %v", err)
+		data, err := b.state.Get(ctx, key)
+		if err != nil && !errors.Is(err, cache.ErrCacheMiss) {
+			return false, err
 		}
+		if err == nil && data != "true" && data != "false" {
+			return false, errors.New("invalid preference")
+		}
+		current = data == "true"
 	}
-
-	return next
+	if action == "status" || (messageID > 0 && messageID <= b.autoLast[k]) {
+		return current, nil
+	}
+	next := action == "on" || (action == "" && !current)
+	if b.state != nil {
+		if err := b.state.Set(ctx, key, fmt.Sprint(next), -1); err != nil {
+			return false, err
+		}
+	} else {
+		b.autoTranslate[k] = next
+	}
+	b.autoLast[k] = messageID
+	return next, nil
 }
 
-func (b *Bot) isAutoTranslateEnabled(ctx context.Context, chatID, senderID int64) bool {
-	key := userChatKey{
-		SenderID: senderID,
-		ChatID:   chatID,
+func (b *Bot) autoCommand(ctx context.Context, m *telegramMessage, arg string) error {
+	action := strings.ToLower(strings.TrimSpace(arg))
+	switch action {
+	case "", "on", "off", "status":
+	default:
+		return b.replyText(ctx, m.Chat.ID, m.MessageID, "用法：/auto on、/auto off 或 /auto status", false)
 	}
-
-	b.mu.RLock()
-	value, ok := b.autoTranslate[key]
-	b.mu.RUnlock()
-	if ok {
-		return value
+	enabled, err := b.auto(ctx, m.Chat.ID, resolveSender(m).KeyID, m.MessageID, action)
+	text := "本会话中你的自动翻译：关闭"
+	if enabled {
+		text = "本会话中你的自动翻译：开启"
 	}
-
-	if b.state == nil {
-		return false
+	if _, ok := b.state.(*cache.RedisCache); !ok {
+		text += "（临时状态，实例重启或切换后可能丢失）"
 	}
-
-	data, err := b.state.Get(ctx, stateAutoTranslateKey(chatID, senderID))
 	if err != nil {
-		return false
+		log.Print("telegram preference operation failed")
+		text = "自动翻译状态读写失败，未确认修改。请稍后用 /auto status 核对。"
 	}
-
-	enabled := strings.EqualFold(strings.TrimSpace(data), "true")
-	b.mu.Lock()
-	b.autoTranslate[key] = enabled
-	b.mu.Unlock()
-
-	return enabled
+	return b.replyText(ctx, m.Chat.ID, m.MessageID, text, false)
 }
 
 func stateLastMessageKey(chatID, senderID int64) string {
@@ -837,7 +855,7 @@ func startMessage() string {
 		"支持的命令：",
 		"/ts <text> - 翻译指定文本",
 		"/translate <text> - 翻译指定文本",
-		"/auto - 开启或关闭当前会话自动翻译",
+		"/auto on | off | status - 开启、关闭或查看本会话中你自己的自动翻译；不带参数切换",
 		"/get_user_id - 获取你的用户ID",
 		"/get_group_id - 获取当前群组ID",
 		"",
@@ -884,7 +902,7 @@ func (c *apiClient) getUpdates(ctx context.Context, offset int64, timeoutSeconds
 	payload := map[string]any{
 		"offset":          offset,
 		"timeout":         timeoutSeconds,
-		"allowed_updates": []string{"message"},
+		"allowed_updates": []string{"message", "callback_query"},
 	}
 	if err := c.call(ctx, "getUpdates", payload, &response); err != nil {
 		return nil, err
@@ -938,7 +956,7 @@ func (c *apiClient) call(ctx context.Context, method string, payload any, output
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return err
+		return fmt.Errorf("telegram %s transport error", method)
 	}
 	defer response.Body.Close()
 
@@ -975,6 +993,7 @@ type telegramAPIResponse[T any] struct {
 }
 
 type telegramUpdate struct {
+	Callback *callbackQuery   `json:"callback_query"`
 	UpdateID int64            `json:"update_id"`
 	Message  *telegramMessage `json:"message"`
 }

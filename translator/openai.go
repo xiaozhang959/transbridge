@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+
 	"net/http"
 	"regexp"
 	"strings"
@@ -15,6 +15,10 @@ import (
 
 	"github.com/sashabaranov/go-openai"
 )
+
+type StatusError int
+
+func (e StatusError) Error() string { return fmt.Sprintf("上游 HTTP %d", int(e)) }
 
 // TranslationMetrics 翻译指标
 type TranslationMetrics struct {
@@ -36,7 +40,6 @@ type OpenAITranslator struct {
 	Temperature float32
 	Client      *http.Client
 	LastMetrics TranslationMetrics
-	RetryTimes  int
 }
 
 // 确保 OpenAITranslator 实现了 Translator 接口
@@ -70,7 +73,6 @@ func NewOpenAITranslator(provider, apiURL, apiKey, model string, timeout, maxTok
 		Client: &http.Client{
 			Timeout: time.Duration(timeout) * time.Second,
 		},
-		RetryTimes: 2,
 	}
 }
 
@@ -124,81 +126,27 @@ func (t *OpenAITranslator) TranslateWithContext(ctx context.Context, promptTempl
 		return "", fmt.Errorf("failed to marshal request: %w", errVar)
 	}
 
-	// 发送请求
-	var resp *http.Response
-	var lastUpstreamError string
-	for attempt := 0; attempt <= t.RetryTimes; attempt++ {
-		req, errVar := http.NewRequestWithContext(ctx, "POST", t.ApiURL, bytes.NewReader(reqData))
-		if errVar != nil {
-			return "", fmt.Errorf("failed to create request: %w", errVar)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", t.ApiKey))
-
-		resp, err = t.Client.Do(req)
-		if err == nil && resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			break
-		}
-
-		if resp != nil {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			lastUpstreamError = fmt.Sprintf("upstream status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
-				return "", fmt.Errorf("%s", lastUpstreamError)
-			}
-		}
-
-		// 指数退避
-		backoff := time.Duration(200*(1<<attempt)) * time.Millisecond
-		time.Sleep(backoff)
-	}
+	req, err := http.NewRequestWithContext(ctx, "POST", t.ApiURL, bytes.NewReader(reqData))
 	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
+		return "", err
 	}
-	if resp == nil {
-		if lastUpstreamError != "" {
-			return "", fmt.Errorf("%s", lastUpstreamError)
-		}
-		return "", fmt.Errorf("request failed: empty upstream response")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+t.ApiKey)
+	resp, err := t.Client.Do(req)
+	if err != nil {
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("upstream status %d: %s", resp.StatusCode, string(body))
+		return "", StatusError(resp.StatusCode)
 	}
-
-	// 解析响应。先读取 body，便于在上游返回非标准结构时输出安全诊断摘要。
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
-	}
-
 	var result openai.ChatCompletionResponse
-	if err := json.Unmarshal(responseBody, &result); err != nil {
-		log.Printf(
-			"openai compatible response decode failed: api_url=%s model=%s status=%d body=%s",
-			safeAPIURL(t.ApiURL),
-			t.Model,
-			resp.StatusCode,
-			summarizeUpstreamBody(responseBody, 800),
-		)
-		return "", fmt.Errorf("failed to decode response: %w", err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
+		return "", err
 	}
-
-	// 检查响应是否包含翻译结果
-	if len(result.Choices) == 0 || result.Choices[0].Message.Content == "" {
-		log.Printf(
-			"openai compatible response missing translation: api_url=%s model=%s status=%d choices=%d body=%s",
-			safeAPIURL(t.ApiURL),
-			t.Model,
-			resp.StatusCode,
-			len(result.Choices),
-			summarizeUpstreamBody(responseBody, 800),
-		)
-		return "", fmt.Errorf("no translation result in response")
+	if len(result.Choices) == 0 {
+		return "", fmt.Errorf("no choices")
 	}
-
 	return result.Choices[0].Message.Content, nil
 }
 
@@ -333,7 +281,9 @@ func (t *OpenAIChatCompletion) CreateChatCompletion(ctx context.Context, oaiRequ
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
-
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, StatusError(resp.StatusCode)
+	}
 	var result openai.ChatCompletionResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("failed to decode response: %w", err)

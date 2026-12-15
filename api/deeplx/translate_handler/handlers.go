@@ -72,7 +72,7 @@ func (h *Handler) HandleTranslation(w http.ResponseWriter, r *http.Request) {
 	translation, err := h.translationService.Translate(r.Context(), "", "", h.promptTemplate, req.Text, req.SourceLang, req.TargetLang)
 	if err != nil {
 		log.Printf("translation failed: %v", err)
-		h.sendError(w, "Translation failed", "translation_failed", http.StatusInternalServerError)
+		h.sendError(w, err.Error(), "translation_failed", http.StatusBadGateway)
 		return
 	}
 

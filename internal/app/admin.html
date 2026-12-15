@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>TransBridge · 翻译路由</title>
+  <!--owner-->
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #172c31;
+      background: #f4f7f6;
+      font:
+        15px/1.6 system-ui,
+        sans-serif;
+    }
+    main {
+      max-width: 1080px;
+      margin: auto;
+      padding: 32px 5%;
+    }
+    header,
+    nav,
+    .flex {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    header {
+      justify-content: space-between;
+      border-bottom: 1px solid #dce4e1;
+      padding-bottom: 20px;
+    }
+    strong {
+      letter-spacing: -0.6px;
+      font-size: 21px;
+    }
+    strong span {
+      color: #0a7866;
+    }
+    h1 {
+      font-size: clamp(24px, 4vw, 36px);
+      margin: 28px 0 3px;
+      letter-spacing: -1px;
+    }
+    p,
+    small {
+      color: #586d70;
+      margin: 0 0 18px;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      border: 1px solid #c9d6d4;
+      border-radius: 9px;
+      padding: 9px 12px;
+      color: inherit;
+      background: white;
+      min-width: 0;
+    }
+    button {
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button:hover {
+      border-color: #078575;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .primary {
+      background: #056759;
+      color: white;
+      border-color: #056759;
+      font-weight: 600;
+    }
+    #login {
+      max-width: 410px;
+      margin: 12vh auto;
+      padding: 26px;
+    }
+    #login h1 {
+      margin: 0 0 6px;
+    }
+    #login input,
+    #login button {
+      width: 100%;
+      margin-top: 10px;
+    }
+    article,
+    form {
+      background: white;
+      border: 1px solid #dfe7e4;
+      border-radius: 15px;
+      padding: 18px;
+      margin: 14px 0;
+      box-shadow: 0 3px 10px #163e3705;
+    }
+    article .flex {
+      margin-top: 12px;
+    }
+    input,
+    select {
+      flex: 1;
+      width: 100%;
+    }
+    nav {
+      margin: 22px 0;
+      justify-content: space-between;
+    }
+    b {
+      font-size: 14px;
+      color: #126c61;
+    }
+    small {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .bad,
+    #msg {
+      color: #a23d21;
+    }
+    #msg {
+      position: sticky;
+      top: 4px;
+      background: #fff4e8;
+      padding: 10px 14px;
+      border-radius: 10px;
+      z-index: 1;
+      white-space: pre-wrap;
+    }
+    #msg:empty {
+      display: none;
+    }
+    #msg.ok {
+      background: #d7f3e9;
+      color: #146451;
+    }
+    .off {
+      background: #f0f4f3;
+    }
+    label {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+    label input {
+      width: 18px;
+      height: 18px;
+      accent-color: #087969;
+    }
+    footer {
+      display: flex;
+      gap: 12px;
+      justify-content: flex-end;
+      position: sticky;
+      bottom: 0;
+      padding: 14px 0;
+      background: #f4f7f6;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 3px solid #85cabc;
+    }
+    @media (max-width: 700px) {
+      main {
+        padding: 16px;
+      }
+      article {
+        padding: 13px;
+      }
+      article input,
+      select {
+        flex-basis: 100%;
+      }
+      button {
+        padding: 9px 10px;
+      }
+      small {
+        width: 100%;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <strong>Trans<span>Bridge</span></strong
+      ><button id="out" hidden>退出登录</button>
+    </header>
+    <div role="status" id="msg"></div>
+    <form id="login">
+      <h1>管理翻译路由</h1>
+      <p>使用管理员密钥登录，凭证仅在本次会话中使用。</p>
+      <label for="key">管理密钥</label
+      ><input
+        id="key"
+        type="password"
+        required
+        autocomplete="current-password"
+      /><button class="primary">登录</button>
+    </form>
+    <section id="panel" hidden>
+      <h1>翻译路由</h1>
+      <p>
+        从上到下依次尝试已启用的模型。失败时自动切换，单条最多尝试 3 个模型。
+      </p>
+      <nav><b id="storage"></b><button id="reload">刷新状态</button></nav>
+      <div id="rows"></div>
+      <p>
+        试译会向所选渠道发送 “Good
+        morning”，可能产生少量费用，并更新该模型的健康状态。在机器人私聊 /admin
+        中新增接口，已有密钥不会在此显示。
+      </p>
+      <footer>
+        <button id="add">＋ 添加模型</button
+        ><button id="save" class="primary">保存路由</button>
+      </footer>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const ownerOnly = !!document.querySelector("script[data-owner]"),
+      tg = window.Telegram?.WebApp;
+    let ownerBearer = "";
+    let snap,
+      dirty = false;
+    function notice(text, ok = false) {
+      $("msg").className = ok ? "ok" : "";
+      $("msg").textContent = text;
+    }
+    function show(auth) {
+      $("login").hidden = auth || ownerOnly;
+      $("panel").hidden = $("out").hidden = !auth;
+    }
+    async function api(path, method = "GET", data, key) {
+      const headers = { "Content-Type": "application/json" };
+      if (key || ownerBearer)
+        headers.Authorization = "Bearer " + (ownerBearer || key);
+      const r = await fetch("/admin/" + path, {
+        method,
+        headers,
+        body: JSON.stringify(data),
+      });
+      if (!r.ok) {
+        if (r.status === 401) show(false);
+        throw Error(await r.text());
+      }
+      return r.json();
+    }
+    function task(fn) {
+      return async (e) => {
+        e?.preventDefault();
+        notice("");
+        try {
+          await fn();
+        } catch (err) {
+          notice(err.message);
+        }
+      };
+    }
+    function node(tag, text, host) {
+      let el = document.createElement(tag);
+      el.textContent = text;
+      host.append(el);
+      return el;
+    }
+    function bar(el) {
+      const row = node("div", "", el);
+      row.className = "flex";
+      return row;
+    }
+    function btn(parent, text, fn) {
+      const b = node("button", text, parent);
+      b.onclick = task(fn);
+      return b;
+    }
+    function report(h, el) {
+      el.className = h?.Result && h.Result !== "正常" ? "bad" : "";
+      el.textContent = h?.Result
+        ? [
+            h.Result,
+            h.LatencyMS + " ms",
+            h.Until > Date.now() / 1000
+              ? "冷却至 " + new Date(h.Until * 1000).toLocaleTimeString()
+              : new Date(h.At * 1000).toLocaleString(),
+            h.RequestID,
+          ].join(" · ")
+        : "暂无记录";
+    }
+    function changed() {
+      dirty = true;
+      $("save").disabled = !snap.Persistent;
+      $("save").textContent = "保存更改";
+    }
+    function render() {
+      const list = $("rows");
+      list.replaceChildren();
+      let rank = 0;
+      snap.Routes.forEach((r, i) => {
+        const a = node("article", "", list);
+        if (r.Disabled) a.className = "off";
+        const info = bar(a);
+        node(
+          "b",
+          r.Disabled ? "已停用" : ++rank === 1 ? "首选" : "备选 " + (rank - 1),
+          info,
+        );
+        const health = node("small", "", info);
+        report(snap.Health[i], health);
+        const fields = bar(a),
+          channel = node("select", "", fields);
+        channel.ariaLabel = "渠道";
+        snap.Channels.forEach((v, j) => {
+          node("option", v, channel).value = j;
+        });
+        channel.value = r.Channel;
+        const model = node("input", "", fields);
+        model.ariaLabel = "模型";
+        model.placeholder = "输入模型 ID";
+        model.value = r.Model;
+        const edit = () => {
+          r.Channel = Number(channel.value);
+          r.Model = model.value;
+          snap.Health[i] = null;
+          report(null, health);
+          changed();
+        };
+        channel.onchange = model.oninput = edit;
+        const ops = bar(a),
+          label = node("label", "启用", ops),
+          box = node("input", "", label);
+        box.type = "checkbox";
+        box.checked = !r.Disabled;
+        box.onchange = () => {
+          r.Disabled = !box.checked;
+          changed();
+          render();
+        };
+        function move(j) {
+          for (const arr of [snap.Routes, snap.Health])
+            [arr[i], arr[j]] = [arr[j], arr[i]];
+          changed();
+          render();
+        }
+        btn(ops, "↑ 上移", () => move(i - 1)).disabled = i === 0;
+        btn(ops, "↓ 下移", () => move(i + 1)).disabled =
+          i === snap.Routes.length - 1;
+        const test = btn(ops, "试译", async () => {
+          test.disabled = true;
+          test.textContent = "测试中…";
+          const ref = JSON.stringify(r);
+          try {
+            const h = await api("probe", "POST", r);
+            if (snap.Routes[i] === r && ref === JSON.stringify(r)) {
+              snap.Health[i] = h;
+              report(h, health);
+            }
+          } finally {
+            test.disabled = false;
+            test.textContent = "试译";
+          }
+        });
+        btn(ops, "移除", () => {
+          snap.Routes.splice(i, 1);
+          snap.Health.splice(i, 1);
+          changed();
+          render();
+        });
+      });
+    }
+    async function load() {
+      snap = await api("routes");
+      dirty = false;
+      show(true);
+      $("storage").textContent = snap.Persistent
+        ? "Redis · 跨实例共享"
+        : "临时模式 · 配置 Redis 后可保存";
+      $("save").disabled = true;
+      $("save").textContent = "已同步";
+      render();
+    }
+    $("login").onsubmit = task(async () => {
+      await api("login", "POST", {}, $("key").value);
+      $("key").value = "";
+      await load();
+    });
+    $("out").onclick = task(async () => {
+      await api("logout", "POST", {});
+      if (ownerOnly) {
+        ownerBearer = "";
+        show(false);
+        tg?.close();
+        notice("已退出，请从机器人重新进入。");
+      } else location.reload();
+    });
+    $("reload").onclick = task(async () => {
+      if (!dirty || confirm("放弃未保存的修改？")) await load();
+    });
+    $("add").onclick = () => {
+      snap.Routes.push({ Channel: 0, Model: "", Disabled: false });
+      snap.Health.push(null);
+      changed();
+      render();
+      $("rows").lastChild.querySelector("input").focus();
+    };
+    $("save").onclick = task(async () => {
+      await api("routes", "PUT", {
+        Version: snap.Version,
+        Routes: snap.Routes,
+      });
+      await load();
+      notice("已保存并重新读取路由。", true);
+    });
+    async function boot() {
+      if (ownerOnly) {
+        show(false);
+        tg?.ready();
+        tg?.expand();
+        const ticket = new URLSearchParams(location.search).get("ticket");
+        if (!tg?.initData || !ticket)
+          throw Error("请从 Telegram 私聊 /admin 打开模型配置。");
+        ownerBearer = (
+          await api("session", "POST", { init: tg.initData, ticket })
+        ).Bearer;
+      }
+      await load();
+    }
+    boot().catch((e) => {
+      if (ownerOnly || !e.message.includes("登录")) notice(e.message);
+    });
+  </script>
+</html>

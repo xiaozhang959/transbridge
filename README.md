@@ -1,5 +1,7 @@
 # TransBridge 🌉
 
+> Vercel + Redis：先阅读 [超管配置、密钥轮换与回滚](docs/ROUTING.md)。私聊 `/admin` 可查看状态、启停、试译、排序和新增接口。设置唯一超管后，Web 管理页只接受 Telegram 本人从机器人进入。旧 `.env` 不再加载。
+
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Deploy with Vercel](https://vercel.com/button)][vercel-deploy]
 [![Powered by DartNode](https://dartnode.com/branding/DN-Open-Source-sm.png)](https://dartnode.com "Powered by DartNode - Free VPS for Open Source")
@@ -13,7 +15,7 @@ API 提供统一的翻译能力，并兼容部分 DeepL / OpenAI 风格接口，
 ## ✨ 主要特点
 
 - **多提供商支持**：支持配置 OpenAI 兼容接口等翻译提供商
-- **多模型加权**：支持同一提供商下的多模型权重分发
+- **优先级路由**：翻译失败自动切换，短期避开故障模型
 - **多级缓存**：支持内存缓存，可按需扩展 Redis 缓存
 - **接口兼容**：提供 `/translate`、`/immersivel` 和 OpenAI 兼容接口
 - **日志完整**：支持异步日志与日志轮转
@@ -26,7 +28,7 @@ API 提供统一的翻译能力，并兼容部分 DeepL / OpenAI 风格接口，
 ### 1. 获取项目
 
 ```bash
-git clone https://github.com/fruitbars/transbridge.git
+git clone https://github.com/xiaozhang959/transbridge.git
 cd transbridge
 ```
 
@@ -36,7 +38,7 @@ cd transbridge
 
 ```text
 transbridge/
-├── .env
+├── .env.local
 ├── config.yml
 └── transbridge-linux-amd64   # 或其他平台二进制
 ```
@@ -46,22 +48,22 @@ transbridge/
 当前版本的配置加载顺序如下：
 
 1. 读取 `-config` 指定的 `config.yml`
-2. 自动尝试加载 `config.yml` 同目录下的 `.env`
+2. 自动尝试加载 `config.yml` 同目录下的 `.env.local`
 3. 将 `config.yml` 中的 `${VAR}` 占位符替换为环境变量值
 
 这意味着：
 
-- **日常主要维护 `.env`**
+- **日常主要维护 `.env.local`**
 - `config.yml` 负责结构模板
-- Shell 中显式传入的环境变量优先级 **高于** `.env`
+- Shell 中显式传入的环境变量优先级 **高于** `.env.local`
 
 ---
 
 ## ⚙️ 配置示例
 
-### `.env` 示例
+### `.env.local` 示例
 
-> 建议把真实密钥只放在 `.env` 中，不要直接写进 `config.yml`
+> 建议把真实密钥只放在 `.env.local` 中，不要直接写进 `config.yml`
 
 ```env
 SERVER_PORT=8080
@@ -197,7 +199,7 @@ log:
 
 ### 配置注意事项
 
-- 数字和布尔值在 `.env` 中不要额外加引号
+- 数字和布尔值在 `.env.local` 中不要额外加引号
 - 数组字段需写成 YAML/JSON inline 风格，例如：
   - `CACHE_TYPES=["memory"]`
   - `TRANSAPI_TOKENS=["tr-demo-token"]`
@@ -234,7 +236,7 @@ TELEGRAM_BOT_TOKEN=1234567890:your_bot_token
 - `/translate <text>`
 - 回复一条消息后发送 `ts` / `translate` / `翻译`
 - 直接发送 `ts <text>` / `翻译 <text>`
-- `/auto` 开启或关闭当前会话自动翻译
+- `/auto on`、`/auto off`、`/auto status` 控制和查询本会话中自己的自动翻译；`/auto` 切换
 - `/get_user_id`
 - `/get_group_id`
 - `/start`
@@ -252,9 +254,8 @@ TELEGRAM_BOT_TOKEN=1234567890:your_bot_token
 - `/telegram/webhook`
 - `/health`
 
-在 Vercel 项目的 Environment Variables 中配置 `.env` 示例里的变量。
-一键部署按钮会自动列出这些变量，并为非敏感项预填推荐默认值。
-`vercel.json` 里也内置了非敏感默认值，敏感项仍需要你手动填写。
+在 Vercel 项目的 Environment Variables 中配置 `.env.local` 示例里的变量。
+按钮列出主要变量；默认值来自 Go 配置加载器。旧项目直接编辑 Production 环境并重新部署，勿把生产密钥同步给预览。
 
 最少需要手动填写：
 
@@ -272,18 +273,19 @@ TELEGRAM_BOT_USERNAME=your_bot_username
 TELEGRAM_WEBHOOK_SECRET=change-me-to-a-random-secret
 ```
 
-然后设置 Telegram webhook：
+请先按 [部署说明](docs/ROUTING.md) 配置 `STATE_BACKEND=redis`、Redis 连接、`TELEGRAM_SUPER_ADMIN_ID`、`TELEGRAM_ADMIN_ORIGIN` 与 `CHANNEL_MASTER_KEY`。然后设置 Telegram webhook，保留待处理消息并接收按钮回调：
 
 ```bash
 curl -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
   -d "url=https://your-vercel-domain.vercel.app/telegram/webhook" \
+  -d 'allowed_updates=["message","callback_query"]' \
+  -d "drop_pending_updates=false" \
   -d "secret_token=${TELEGRAM_WEBHOOK_SECRET}"
 ```
 
 > 说明：Vercel 函数不会常驻运行，因此 Telegram 在 Vercel 上使用
 > webhook，而不是本地部署时的 `getUpdates` 长轮询。
-> `/auto` 和“上一条消息”功能会优先使用已配置的缓存保存状态；
-> 如果只使用内存缓存，冷启动或实例回收后状态可能丢失。
+> 设置 `STATE_BACKEND=redis` 和 Redis 连接参数，开关独立于翻译缓存保存。临时模式不会跨实例同步。
 
 也可以参考 `.env.vercel.example` 手动复制环境变量。
 
@@ -342,7 +344,7 @@ chmod +x ./transbridge-linux-amd64
 ./transbridge-linux-amd64 -config ./config.yml
 ```
 
-如果你想临时覆盖 `.env` 中的值，可以直接这样运行：
+如果你想临时覆盖 `.env.local` 中的值，可以直接这样运行：
 
 ```bash
 SERVER_PORT=9090 ./transbridge-linux-amd64 -config ./config.yml
@@ -403,7 +405,7 @@ curl -X POST "http://127.0.0.1:8080/immersivel" \
 ## 🔒 安全建议
 
 - 不要把真实 `API Key`、`Token` 直接写进 README 或提交到公开仓库
-- 建议将 `.env` 加入 `.gitignore`
+- 建议将 `.env.local` 加入 `.gitignore`
 - 对外暴露服务时，请至少启用 `transapi.tokens` 或 OpenAI 兼容认证
 
 ---
@@ -431,4 +433,4 @@ curl -X POST "http://127.0.0.1:8080/immersivel" \
 
 本项目仅供学习与研究使用，请遵守相关 API 服务提供商的使用条款。
 
-[vercel-deploy]: https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fxiaozhang959%2Ftransbridge&project-name=transbridge&repository-name=transbridge&env=SERVER_PORT,PROVIDER_1_TYPE,PROVIDER_1_API_URL,PROVIDER_1_API_KEY,PROVIDER_1_TIMEOUT,PROVIDER_1_IS_DEFAULT,PROVIDER_1_MODEL_1_NAME,PROVIDER_1_MODEL_1_WEIGHT,PROVIDER_1_MODEL_1_TOP_P,PROVIDER_1_MODEL_1_MAX_TOKENS,PROVIDER_1_MODEL_1_TEMPERATURE,PROVIDER_1_MODEL_2_NAME,PROVIDER_1_MODEL_2_WEIGHT,PROVIDER_1_MODEL_2_TOP_P,PROVIDER_1_MODEL_2_MAX_TOKENS,PROVIDER_1_MODEL_2_TEMPERATURE,CACHE_ENABLED,CACHE_TYPES,CACHE_MEMORY_TTL,CACHE_MEMORY_MAX_SIZE,REDIS_HOST,REDIS_CACHE_PORT,REDIS_PASSWORD,REDIS_TLS,REDIS_DB,REDIS_TTL,PROMPT_TEMPLATE,TRANSAPI_TOKENS,OPENAI_COMPATIBLE_ENABLED,OPENAI_COMPATIBLE_PATH,OPENAI_COMPATIBLE_AUTH_TOKENS,TELEGRAM_ENABLED,TELEGRAM_BOT_TOKEN,TELEGRAM_BOT_USERNAME,TELEGRAM_WEBHOOK_SECRET,TELEGRAM_ALLOWED_CHAT_IDS,TELEGRAM_ALLOWED_USER_IDS,TELEGRAM_DELETE_AFTER_SECONDS,TELEGRAM_POLL_TIMEOUT_SECONDS,TELEGRAM_API_BASE_URL,LOG_ENABLED,LOG_FILE_PATH,LOG_MAX_SIZE,LOG_MAX_AGE,LOG_MAX_BACKUPS,LOG_QUEUE_SIZE&envDescription=%E5%A1%AB%E5%86%99%20PROVIDER_1_API_KEY%20%E5%92%8C%20TRANSAPI_TOKENS%20%E5%8D%B3%E5%8F%AF%E9%83%A8%E7%BD%B2%E7%BF%BB%E8%AF%91%20API%EF%BC%9BTelegram%2FRedis%20%E4%B8%BA%E5%8F%AF%E9%80%89%E8%83%BD%E5%8A%9B%EF%BC%8C%E9%9D%9E%E6%95%8F%E6%84%9F%E9%A1%B9%E5%B7%B2%E9%A2%84%E5%A1%AB%E9%BB%98%E8%AE%A4%E5%80%BC%E3%80%82&envLink=https%3A%2F%2Fgithub.com%2Fxiaozhang959%2Ftransbridge%2Fblob%2Fmain%2FREADME.md%23vercel-%E9%83%A8%E7%BD%B2%E8%AF%B4%E6%98%8E&envDefaults=%7B%22SERVER_PORT%22%3A%228080%22%2C%22PROVIDER_1_TYPE%22%3A%22openai%22%2C%22PROVIDER_1_API_URL%22%3A%22https%3A%2F%2Fapi.openai.com%2Fv1%2Fchat%2Fcompletions%22%2C%22PROVIDER_1_TIMEOUT%22%3A%2230%22%2C%22PROVIDER_1_IS_DEFAULT%22%3A%22true%22%2C%22PROVIDER_1_MODEL_1_NAME%22%3A%22gpt-4o-mini%22%2C%22PROVIDER_1_MODEL_1_WEIGHT%22%3A%2210%22%2C%22PROVIDER_1_MODEL_1_TOP_P%22%3A%221%22%2C%22PROVIDER_1_MODEL_1_MAX_TOKENS%22%3A%224000%22%2C%22PROVIDER_1_MODEL_1_TEMPERATURE%22%3A%220.2%22%2C%22PROVIDER_1_MODEL_2_NAME%22%3A%22gpt-4.1-mini%22%2C%22PROVIDER_1_MODEL_2_WEIGHT%22%3A%225%22%2C%22PROVIDER_1_MODEL_2_TOP_P%22%3A%221%22%2C%22PROVIDER_1_MODEL_2_MAX_TOKENS%22%3A%224000%22%2C%22PROVIDER_1_MODEL_2_TEMPERATURE%22%3A%220.2%22%2C%22CACHE_ENABLED%22%3A%22true%22%2C%22CACHE_TYPES%22%3A%22%5B%5C%22memory%5C%22%5D%22%2C%22CACHE_MEMORY_TTL%22%3A%221h%22%2C%22CACHE_MEMORY_MAX_SIZE%22%3A%2210000%22%2C%22REDIS_HOST%22%3A%22127.0.0.1%22%2C%22REDIS_CACHE_PORT%22%3A%226379%22%2C%22REDIS_TLS%22%3A%22false%22%2C%22REDIS_DB%22%3A%220%22%2C%22REDIS_TTL%22%3A%2224h%22%2C%22PROMPT_TEMPLATE%22%3A%22Translate%20the%20following%20%7B%7Binput%7D%7D%20from%20%7B%7Bsource_lang%7D%7D%20to%20%7B%7Btarget_lang%7D%7D.%20Return%20only%20the%20final%20translation%20result.%22%2C%22OPENAI_COMPATIBLE_ENABLED%22%3A%22false%22%2C%22OPENAI_COMPATIBLE_PATH%22%3A%22%2Fv1%22%2C%22OPENAI_COMPATIBLE_AUTH_TOKENS%22%3A%22%5B%5D%22%2C%22TELEGRAM_ENABLED%22%3A%22false%22%2C%22TELEGRAM_ALLOWED_CHAT_IDS%22%3A%22%5B%5D%22%2C%22TELEGRAM_ALLOWED_USER_IDS%22%3A%22%5B%5D%22%2C%22TELEGRAM_DELETE_AFTER_SECONDS%22%3A%2260%22%2C%22TELEGRAM_POLL_TIMEOUT_SECONDS%22%3A%2230%22%2C%22TELEGRAM_API_BASE_URL%22%3A%22https%3A%2F%2Fapi.telegram.org%22%2C%22LOG_ENABLED%22%3A%22false%22%2C%22LOG_FILE_PATH%22%3A%22logs%2Ftranslation.log%22%2C%22LOG_MAX_SIZE%22%3A%2210%22%2C%22LOG_MAX_AGE%22%3A%2210%22%2C%22LOG_MAX_BACKUPS%22%3A%225%22%2C%22LOG_QUEUE_SIZE%22%3A%2210000%22%7D
+[vercel-deploy]: https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fxiaozhang959%2Ftransbridge&project-name=transbridge&repository-name=transbridge&env=SERVER_PORT,PROVIDER_1_TYPE,PROVIDER_1_API_URL,PROVIDER_1_API_KEY,PROVIDER_1_TIMEOUT,PROVIDER_1_IS_DEFAULT,PROVIDER_1_MODEL_1_NAME,PROVIDER_1_MODEL_1_WEIGHT,PROVIDER_1_MODEL_1_TOP_P,PROVIDER_1_MODEL_1_MAX_TOKENS,PROVIDER_1_MODEL_1_TEMPERATURE,PROVIDER_1_MODEL_2_NAME,PROVIDER_1_MODEL_2_WEIGHT,PROVIDER_1_MODEL_2_TOP_P,PROVIDER_1_MODEL_2_MAX_TOKENS,PROVIDER_1_MODEL_2_TEMPERATURE,CACHE_ENABLED,CACHE_TYPES,CACHE_MEMORY_TTL,CACHE_MEMORY_MAX_SIZE,REDIS_HOST,REDIS_CACHE_PORT,REDIS_PASSWORD,REDIS_TLS,REDIS_DB,REDIS_TTL,STATE_BACKEND,TELEGRAM_SUPER_ADMIN_ID,TELEGRAM_ADMIN_ORIGIN,CHANNEL_MASTER_KEY,PROMPT_TEMPLATE,TRANSAPI_TOKENS,OPENAI_COMPATIBLE_ENABLED,OPENAI_COMPATIBLE_PATH,OPENAI_COMPATIBLE_AUTH_TOKENS,TELEGRAM_ENABLED,TELEGRAM_BOT_TOKEN,TELEGRAM_BOT_USERNAME,TELEGRAM_WEBHOOK_SECRET,TELEGRAM_ALLOWED_CHAT_IDS,TELEGRAM_ALLOWED_USER_IDS,TELEGRAM_DELETE_AFTER_SECONDS,TELEGRAM_POLL_TIMEOUT_SECONDS,TELEGRAM_API_BASE_URL,LOG_ENABLED,LOG_FILE_PATH,LOG_MAX_SIZE,LOG_MAX_AGE,LOG_MAX_BACKUPS,LOG_QUEUE_SIZE&envDescription=%E5%A1%AB%E5%86%99%20PROVIDER_1_API_KEY%20%E5%92%8C%20TRANSAPI_TOKENS%20%E5%8D%B3%E5%8F%AF%E9%83%A8%E7%BD%B2%E7%BF%BB%E8%AF%91%20API%EF%BC%9BTelegram%2FRedis%20%E4%B8%BA%E5%8F%AF%E9%80%89%E8%83%BD%E5%8A%9B%EF%BC%8C%E9%9D%9E%E6%95%8F%E6%84%9F%E9%A1%B9%E5%B7%B2%E9%A2%84%E5%A1%AB%E9%BB%98%E8%AE%A4%E5%80%BC%E3%80%82&envLink=https%3A%2F%2Fgithub.com%2Fxiaozhang959%2Ftransbridge%2Fblob%2Fmain%2FREADME.md%23vercel-%E9%83%A8%E7%BD%B2%E8%AF%B4%E6%98%8E&envDefaults=%7B%22SERVER_PORT%22%3A%228080%22%2C%22PROVIDER_1_TYPE%22%3A%22openai%22%2C%22PROVIDER_1_API_URL%22%3A%22https%3A%2F%2Fapi.openai.com%2Fv1%2Fchat%2Fcompletions%22%2C%22PROVIDER_1_TIMEOUT%22%3A%2230%22%2C%22PROVIDER_1_IS_DEFAULT%22%3A%22true%22%2C%22PROVIDER_1_MODEL_1_NAME%22%3A%22gpt-4o-mini%22%2C%22PROVIDER_1_MODEL_1_WEIGHT%22%3A%2210%22%2C%22PROVIDER_1_MODEL_1_TOP_P%22%3A%221%22%2C%22PROVIDER_1_MODEL_1_MAX_TOKENS%22%3A%224000%22%2C%22PROVIDER_1_MODEL_1_TEMPERATURE%22%3A%220.2%22%2C%22PROVIDER_1_MODEL_2_NAME%22%3A%22gpt-4.1-mini%22%2C%22PROVIDER_1_MODEL_2_WEIGHT%22%3A%225%22%2C%22PROVIDER_1_MODEL_2_TOP_P%22%3A%221%22%2C%22PROVIDER_1_MODEL_2_MAX_TOKENS%22%3A%224000%22%2C%22PROVIDER_1_MODEL_2_TEMPERATURE%22%3A%220.2%22%2C%22CACHE_ENABLED%22%3A%22true%22%2C%22CACHE_TYPES%22%3A%22%5B%5C%22memory%5C%22%5D%22%2C%22CACHE_MEMORY_TTL%22%3A%221h%22%2C%22CACHE_MEMORY_MAX_SIZE%22%3A%2210000%22%2C%22REDIS_HOST%22%3A%22127.0.0.1%22%2C%22REDIS_CACHE_PORT%22%3A%226379%22%2C%22REDIS_TLS%22%3A%22false%22%2C%22REDIS_DB%22%3A%220%22%2C%22REDIS_TTL%22%3A%2224h%22%2C%22PROMPT_TEMPLATE%22%3A%22Translate%20the%20following%20%7B%7Binput%7D%7D%20from%20%7B%7Bsource_lang%7D%7D%20to%20%7B%7Btarget_lang%7D%7D.%20Return%20only%20the%20final%20translation%20result.%22%2C%22OPENAI_COMPATIBLE_ENABLED%22%3A%22false%22%2C%22OPENAI_COMPATIBLE_PATH%22%3A%22%2Fv1%22%2C%22OPENAI_COMPATIBLE_AUTH_TOKENS%22%3A%22%5B%5D%22%2C%22TELEGRAM_ENABLED%22%3A%22false%22%2C%22TELEGRAM_ALLOWED_CHAT_IDS%22%3A%22%5B%5D%22%2C%22TELEGRAM_ALLOWED_USER_IDS%22%3A%22%5B%5D%22%2C%22TELEGRAM_DELETE_AFTER_SECONDS%22%3A%2260%22%2C%22TELEGRAM_POLL_TIMEOUT_SECONDS%22%3A%2230%22%2C%22TELEGRAM_API_BASE_URL%22%3A%22https%3A%2F%2Fapi.telegram.org%22%2C%22LOG_ENABLED%22%3A%22false%22%2C%22LOG_FILE_PATH%22%3A%22logs%2Ftranslation.log%22%2C%22LOG_MAX_SIZE%22%3A%2210%22%2C%22LOG_MAX_AGE%22%3A%2210%22%2C%22LOG_MAX_BACKUPS%22%3A%225%22%2C%22LOG_QUEUE_SIZE%22%3A%2210000%22%7D

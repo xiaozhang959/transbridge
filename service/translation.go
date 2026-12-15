@@ -16,6 +16,7 @@ import (
 // TranslationService 封装翻译服务的所有操作
 type TranslationService struct {
 	modelManager *translator.ModelManager
+	pool         router
 	cache        cache.Cache
 	logger       *logger.TranslationLogger // 新增日志记录器
 }
@@ -51,57 +52,28 @@ func (s *TranslationService) Translate(ctx context.Context, provider, model, pro
 		return "", fmt.Errorf("target language is required")
 	}
 
-	var cacheKey string
-
 	startTime := time.Now()
-
-	// 2. 尝试从缓存获取（并兼容旧前缀 transbrige:）
+	ctx, cancel := context.WithTimeout(ctx, 24*time.Second)
+	defer cancel()
+	catalog, err := s.load(ctx)
+	if err != nil {
+		return "", err
+	}
+	var cacheKey string
 	if s.cache != nil {
-		cacheKey = utils.GenerateCacheKey(text, sourceLang, targetLang)
-		if cachedData, err := s.cache.Get(ctx, cacheKey); err == nil && cachedData != "" {
+		identity, _ := json.Marshal([]any{s.version(catalog), provider, model, promptTemplate, text})
+		cacheKey = utils.GenerateCacheKey(string(identity), sourceLang, targetLang)
+		if data, e := s.cache.Get(ctx, cacheKey); e == nil {
 			var entry cache.CacheEntry
-			if err := json.Unmarshal([]byte(cachedData), &entry); err == nil {
-				log.Printf("Cache hit for: %s, originally translated by %s/%s",
-					cacheKey, entry.APIURL, entry.Model)
+			if json.Unmarshal([]byte(data), &entry) == nil && strings.TrimSpace(entry.Translation) != "" {
 				s.logTranslation(text, entry.Translation, sourceLang, targetLang, entry.APIURL, entry.Provider, entry.Model, cacheKey, true, time.Since(startTime).Milliseconds())
 				return entry.Translation, nil
 			}
-		} else {
-			// 向后兼容旧键前缀
-			fallbackKey := strings.Replace(cacheKey, "transbridge:", "transbrige:", 1)
-			if fallbackKey != cacheKey {
-				if cachedData2, err2 := s.cache.Get(ctx, fallbackKey); err2 == nil && cachedData2 != "" {
-					var entry2 cache.CacheEntry
-					if err := json.Unmarshal([]byte(cachedData2), &entry2); err == nil {
-						log.Printf("Cache hit (legacy key) for: %s, originally translated by %s/%s",
-							fallbackKey, entry2.APIURL, entry2.Model)
-						s.logTranslation(text, entry2.Translation, sourceLang, targetLang, entry2.APIURL, entry2.Provider, entry2.Model, fallbackKey, true, time.Since(startTime).Milliseconds())
-						return entry2.Translation, nil
-					}
-				}
-			}
 		}
 	}
-
-	var usedTranslator translator.Translator
-	var err error
-	// 1. 首先尝试获取指定的翻译器
-	if provider != "" && model != "" {
-		usedTranslator, err = s.modelManager.GetModel(provider, model)
-		if err != nil {
-			log.Printf("Specified model %s/%s not found: %v, falling back to default", provider, model, err)
-			usedTranslator = s.modelManager.GetDefaultModel()
-		}
-	} else {
-		usedTranslator = s.modelManager.GetRandomModel()
-	}
-
-	// 3. 执行翻译
-	translation, err := translateWithContext(ctx, usedTranslator, promptTemplate, text, sourceLang, targetLang)
+	translation, usedTranslator, err := s.route(ctx, catalog, provider, model, promptTemplate, text, sourceLang, targetLang)
 	if err != nil {
-		// 记录失败的翻译
-		return "", fmt.Errorf("translation failed with %s/%s: %w",
-			usedTranslator.GetAPIURL(), usedTranslator.GetModel(), err)
+		return "", err
 	}
 
 	// 4. 缓存成功的翻译结果（包含模型信息）
@@ -116,7 +88,7 @@ func (s *TranslationService) Translate(ctx context.Context, provider, model, pro
 		// 序列化缓存条目
 		cacheData, err := json.Marshal(cacheEntry)
 		if err == nil {
-			cacheKey = utils.GenerateCacheKey(text, sourceLang, targetLang)
+			// Reuse the configuration-scoped key.
 			// 让底层缓存实现使用其默认 TTL（传 0）或永久（由实现决定）
 			if err := s.cache.Set(ctx, cacheKey, string(cacheData), 0); err != nil {
 				log.Printf("Failed to cache translation: %v", err)
