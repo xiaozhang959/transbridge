@@ -1,0 +1,2 @@
+# No credentials belong here. Configure environment variables in Vercel.
+# For local setup use the example file and an untracked .env.local.
