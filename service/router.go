@@ -100,20 +100,43 @@ func (s *TranslationService) route(ctx context.Context, c catalog, provider, mod
 	id := requestID()
 	reason := "无可用模型，请检查启用状态或稍后重试"
 	n := 0
+	// Keep at most one previously cooling route as a last resort. Never
+	// replay a route that failed during this request.
+	type candidate struct {
+		r     translator.Route
+		t     translator.Translator
+		until int64
+	}
+	var standby *candidate
 	rows := c.Routes
-	for i, r := range rows {
-		if r.Disabled || model != "" && model != r.Model {
-			continue
+	for i := 0; i <= len(rows); i++ {
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
 		}
-		t, e := s.build(c, r)
-		if e != nil || provider != "" && t.GetProvider() != provider {
-			continue
-		}
-		if h := s.health(ctx, r); h.Until > time.Now().Unix() {
-			if n == 0 {
-				reason = "模型冷却中：" + h.Result
+		var r translator.Route
+		var t translator.Translator
+		if i == len(rows) {
+			if standby == nil {
+				break
 			}
-			continue
+			r, t = standby.r, standby.t
+			log.Printf("translation id=%s last_resort=true", id)
+		} else {
+			r = rows[i]
+			if r.Disabled || model != "" && model != r.Model {
+				continue
+			}
+			var e error
+			t, e = s.build(c, r)
+			if e != nil || provider != "" && t.GetProvider() != provider {
+				continue
+			}
+			if h := s.health(ctx, r); h.Until > time.Now().Unix() {
+				if standby == nil || h.Until < standby.until {
+					standby = &candidate{r, t, h.Until}
+				}
+				continue
+			}
 		}
 		if ctx.Err() != nil {
 			return "", nil, ctx.Err()

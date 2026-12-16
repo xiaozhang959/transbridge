@@ -1,0 +1,7 @@
+{
+  "name": "transbridge-queue",
+  "private": true,
+  "dependencies": {
+    "@vercel/queue": "0.12.0"
+  }
+}

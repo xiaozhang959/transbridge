@@ -57,3 +57,4 @@ coverage.out
 合并/
 .env.*
 !.env.vercel.example
+node_modules/

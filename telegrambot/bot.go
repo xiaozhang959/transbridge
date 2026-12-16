@@ -186,7 +186,7 @@ func (b *Bot) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		b.callback(r.Context(), update.Callback)
 	} else if update.Message != nil {
 		b.ensureUsernameBestEffort(r.Context())
-		if err := b.handleMessage(r.Context(), update.Message); err != nil {
+		if err := b.handleMessage(withQueueToken(r), update.Message); err != nil {
 			log.Printf("Telegram webhook message handling failed: %v", err)
 		}
 	}
@@ -485,7 +485,7 @@ func (b *Bot) translateAndReply(ctx context.Context, message *telegramMessage, s
 	}
 
 	text := translation
-	if options.AutoDelete {
+	if options.AutoDelete && !onVercel() {
 		text = fmt.Sprintf("%s\n\n"+defaultReplyDeleteNotice, translation, b.cfg.DeleteAfterSeconds)
 	}
 
@@ -504,7 +504,11 @@ func (b *Bot) translateAndReply(ctx context.Context, message *telegramMessage, s
 	}
 
 	if options.AutoDelete {
-		b.scheduleDelete(ctx, message.Chat.ID, sentMessageID)
+		if onVercel() {
+			b.deferReplyDeletion(ctx, message.Chat.ID, sentMessageID, translation)
+		} else {
+			b.scheduleDelete(ctx, message.Chat.ID, sentMessageID)
+		}
 	}
 
 	return nil

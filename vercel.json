@@ -1,1 +1,14 @@
-{}
+{
+  "functions": {
+    "api/delete-reply.mjs": {
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "tg-reply-delete",
+          "retryAfterSeconds": 20,
+          "maxDeliveries": 5
+        }
+      ]
+    }
+  }
+}

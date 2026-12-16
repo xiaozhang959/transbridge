@@ -60,7 +60,7 @@ docker compose --env-file .env.local up -d --build
 - /auto on、/auto off、/auto status；单独 /auto 仍切换。按 chat_id + 发送身份独立，匿名身份与个人不同。Redis 中对开关命令按 message_id 去重，永久保存布尔值。旧 Redis 键沿用原名，旧 TTL 在下一次明确执行 on/off 时消除。上一条文本单独保存 24 小时。未配置 Redis 时是临时模式，不能跨实例。此去重不涵盖普通消息的重复投递。
 - 仅在未设置超管时，可用独立管理模式：/admin/ 需要至少 32 字符的 ADMIN_TOKEN。HTTPS 登录签发 1 小时 Secure、HttpOnly、SameSite=Strict Cookie；也可用独立 Bearer 凭证。写入有版本冲突保护。试译跳过翻译缓存并更新冷却状态，是一次真实上游请求，不验证译文语义。单独启用管理密钥不会启用 Redis。
 - 可额外设置 PROVIDER_2_API_URL（HTTPS 完整路径）、PROVIDER_2_API_KEY、PROVIDER_2_MODELS（逗号分隔），最多至 PROVIDER_16；这些静态渠道在环境中维护，TG 新增的动态渠道另存 Redis。管理页可以在已登记渠道间切换、增改模型、排序、停用。初始按默认提供商优先、权重降序、同权重按配置顺序；负权重禁用。保存后按页面顺序生效。渠道地址、顺序或初始模型定义变更会创建新的配置命名空间，须重新核对路由；仅轮换 API Key 不改变命名空间。
-- Telegram、/translate、/immersivel 共享翻译路由。最多尝试 3 个候选，单条总预算 24 秒；401/403/404 冷却 10 分钟，其他失败 60 秒。到期由下次请求重试，不做定时扣费探测。使用请求编号关联日志。Redis 不可读时不会绕过停用策略访问旧模型。/v1/chat/completions 和 /v1/models 仍使用静态目录，不受翻译面板控制；未知模型报错，不再静默改用默认模型。
+- Telegram、/translate、/immersivel 共享翻译路由。最多尝试 3 个候选，单条总预算 24 秒；401/403/404 冷却 10 分钟，其他失败 60 秒。冷却只降低优先级：正常候选都不可用且还有预算时，额外尝试一个原本冷却中的候选（最早到期优先，同时间按配置顺序）。仍遵循启用状态和指定模型、渠道限制，不重复尝试本轮刚失败的模型。成功立即恢复，不做定时扣费探测。使用请求编号关联日志。Redis 不可读时不会绕过停用策略访问旧模型。/v1/chat/completions 和 /v1/models 仍使用静态目录，不受翻译面板控制；未知模型报错，不再静默改用默认模型。
 - 真实翻译会消耗上游额度。免费 Redis 限额按命令计，不按消息计。服务不保证 serverless 返回后继续执行定时删消息。日志默认关闭，不要开启包含翻译原文的历史日志，除非明确需要。
 
 ## 本地验证
@@ -72,3 +72,7 @@ TEST_REDIS_PORT=6379 go test -race -count=1 ./...
 go vet ./...
 CGO_ENABLED=0 go build -o transbridge ./cmd/api
 ```
+
+## 自动清理译文
+
+Vercel 部署使用 OIDC 和 Vercel Queues（iad1，tg-reply-delete）。生产需启用 OIDC、系统环境变量及独立队列消费者，保留 TELEGRAM_WEBHOOK_SECRET。先发译文，队列接受任务后才标记预计清理时间。无法确认时请手动清理。队列只传签名的会话、机器人回复 ID 和到期时间，不包含正文和机器人令牌。消费端验证签名、拒绝提前删除、忽略已删除消息，对限流和临时错误有限重试。时间为预计值，不追溯旧消息。非 Vercel 常驻进程仍使用本地计时器。运行 `node --test tests/delete.test.mjs` 及 `go test ./...` 检查。

@@ -27,7 +27,8 @@ func TestAllFailed(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if count.Load() != 2 {
+	// First request tries both, the next gets one last-resort probe.
+	if count.Load() != 3 {
 		t.Fatal(count.Load())
 	}
 }
