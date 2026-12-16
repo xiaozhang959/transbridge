@@ -37,7 +37,7 @@ func TestTelegramOwner(t *testing.T) {
 	stamp := time.Now().UnixNano()
 	bot := fmt.Sprint("fixture", stamp)
 	key := strings.Repeat("z", 38)
-	for k, v := range map[string]string{"VERCEL": "1", "STATE_BACKEND": "redis", "REDIS_HOST": "127.0.0.1", "REDIS_CACHE_PORT": port, "TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_USERNAME": "demo", "TELEGRAM_BOT_TOKEN": bot, "TELEGRAM_API_BASE_URL": tg.URL, "TELEGRAM_WEBHOOK_SECRET": "fixture-hook", "TELEGRAM_SUPER_ADMIN_ID": "123", "TELEGRAM_ADMIN_ORIGIN": "https://test.example", "CHANNEL_MASTER_KEY": key, "PROVIDER_1_API_URL": fmt.Sprintf("https://example.invalid/%d", stamp), "TELEGRAM_ALLOWED_USER_IDS": "[321]", "ADMIN_TOKEN": strings.Repeat("a", 36)} {
+	for k, v := range map[string]string{"VERCEL": "1", "STATE_BACKEND": "redis", "REDIS_HOST": "127.0.0.1", "REDIS_CACHE_PORT": port, "TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_USERNAME": "demo", "TELEGRAM_BOT_TOKEN": bot, "TELEGRAM_API_BASE_URL": tg.URL, "TELEGRAM_WEBHOOK_SECRET": "fixture-hook", "TELEGRAM_SUPER_ADMIN_ID": "", "TELEGRAM_SUPER_ADMIN_IDS": "[123,456]", "TELEGRAM_ADMIN_ORIGIN": "https://test.example", "CHANNEL_MASTER_KEY": key, "PROVIDER_1_API_URL": fmt.Sprintf("https://example.invalid/%d", stamp), "TELEGRAM_ALLOWED_USER_IDS": "[321]", "ADMIN_TOKEN": strings.Repeat("a", 36)} {
 		t.Setenv(k, v)
 	}
 	app := func() *App {
@@ -84,6 +84,16 @@ func TestTelegramOwner(t *testing.T) {
 		t.Fatal("no private owner panel")
 	}
 	ticket := regexp.MustCompile(`/tg/channel\?ticket=([0-9a-f]{48})`).FindStringSubmatch(panel)[1]
+	post(b, "/telegram/webhook", msg(456, "private"), true)
+	other := drain()
+	if !strings.Contains(other, `"chat_id":456`) || !strings.Contains(other, "新增接口") || !strings.Contains(other, "编辑模型配置") {
+		t.Fatal("second owner has no personal admin panel")
+	}
+	otherTicket := regexp.MustCompile(`/tg/channel\?ticket=([0-9a-f]{48})`).FindStringSubmatch(other)[1]
+	otherWeb := regexp.MustCompile(`/admin/\?ticket=([0-9a-f]{48})`).FindStringSubmatch(other)[1]
+	if otherTicket == ticket {
+		t.Fatal("shared tickets")
+	}
 	click := func(id int, data string) string {
 		post(b, "/telegram/webhook", fmt.Sprintf(`{"callback_query":{"id":"abc","from":{"id":%d},"message":{"message_id":42,"chat":{"type":"private","id":123}},"data":%q}}`, id, data), true)
 		return drain()
@@ -106,6 +116,22 @@ func TestTelegramOwner(t *testing.T) {
 	click(123, first)
 	if !strings.Contains(click(123, "tb:home"), "自动翻译：关闭") {
 		t.Fatal("stale preference button")
+	}
+	if out := click(456, "tb:home"); strings.Contains(out, "editMessageText") {
+		t.Fatal("cross-chat callback")
+	}
+	otherClick := func(data string) string {
+		post(a, "/telegram/webhook", fmt.Sprintf(`{"callback_query":{"id":"b","from":{"id":456},"message":{"message_id":42,"chat":{"type":"private","id":456}},"data":%q}}`, data), true)
+		return drain()
+	}
+	if out := otherClick(toggle(other)); !strings.Contains(out, `"chat_id":456`) || !strings.Contains(out, "自动翻译：开启") {
+		t.Fatal("second admin toggle")
+	}
+	if !strings.Contains(click(123, "tb:home"), "自动翻译：关闭") {
+		t.Fatal("cross-owner preference leak")
+	}
+	if !strings.Contains(otherClick(toggle(otherClick("tb:home"))), "自动翻译：关闭") {
+		t.Fatal("second admin toggle off")
 	}
 	if out := click(321, "tb:list:0"); !strings.Contains(out, "answerCallbackQuery") || strings.Contains(out, "editMessageText") {
 		t.Fatal("callback bypass")
@@ -157,6 +183,18 @@ func TestTelegramOwner(t *testing.T) {
 	if routes(os.Getenv("ADMIN_TOKEN")) != 401 || webAuth(init(321, 0)).Code != 401 {
 		t.Fatal("owner bypass")
 	}
+	if webAuth(init(456, 2)).Code != 401 {
+		t.Fatal("other owner used first web ticket")
+	}
+	originalWeb := webTicket
+	webTicket = otherWeb
+	otherLogin := webAuth(init(456, 1))
+	var otherSession struct{ Bearer string }
+	json.Unmarshal(otherLogin.Body.Bytes(), &otherSession)
+	if otherLogin.Code != 200 || otherSession.Bearer == "" || routes(otherSession.Bearer) != 200 {
+		t.Fatal("second owner web login")
+	}
+	webTicket = originalWeb
 	webInit := init(123, 1)
 	res := webAuth(webInit)
 	var session struct{ Bearer string }
@@ -174,6 +212,15 @@ func TestTelegramOwner(t *testing.T) {
 	if submit(good, "https://127.0.0.1/v1") != 400 {
 		t.Fatal("private IP accepted")
 	}
+	if submit(init(456, 4), endpoint) == 200 {
+		t.Fatal("cross-owner channel ticket accepted")
+	}
+	originalTicket := ticket
+	ticket = otherTicket
+	if submit(init(456, 3), "https://two.example/v1") != 200 {
+		t.Fatal("second owner could not save")
+	}
+	ticket = originalTicket
 	if code := submit(good, endpoint); code != 200 {
 		t.Fatal("create", code)
 	}
@@ -181,7 +228,7 @@ func TestTelegramOwner(t *testing.T) {
 		t.Fatal("replay")
 	}
 	s, e := b.translationService.Snapshot(ctx)
-	if e != nil || len(s.Channels) != len(old.Channels)+1 || len(s.Routes) != len(old.Routes)+2 || !s.Routes[len(s.Routes)-1].Disabled {
+	if e != nil || len(s.Channels) != len(old.Channels)+2 || len(s.Routes) != len(old.Routes)+4 || !s.Routes[len(s.Routes)-1].Disabled {
 		t.Fatal("bad catalog", e)
 	}
 	if strings.Contains(fmt.Sprint(s), apiKey) {
@@ -191,10 +238,23 @@ func TestTelegramOwner(t *testing.T) {
 		t.Fatal("stale action")
 	}
 	action := "tb:flip:0:" + s.Version[:16]
-	click(123, action)
+	otherClick(action)
 	click(123, action)
 	snap, e := a.translationService.Snapshot(ctx)
 	if e != nil || !snap.Routes[0].Disabled {
 		t.Fatal("toggle lost on replay")
 	}
+	t.Setenv("TELEGRAM_SUPER_ADMIN_IDS", "[123]")
+	removed := app()
+	checkSession := func(value string) int {
+		r := httptest.NewRequest("GET", "https://test.example/admin/routes", nil)
+		r.Header.Set("Authorization", "Bearer "+value)
+		w := httptest.NewRecorder()
+		removed.Handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	if checkSession(otherSession.Bearer) != 401 || checkSession(session.Bearer) != 200 {
+		t.Fatal("removed owner session remained usable or broke first owner")
+	}
+
 }

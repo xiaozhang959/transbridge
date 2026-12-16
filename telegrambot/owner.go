@@ -25,7 +25,7 @@ type btn struct {
 
 func button(text, data string) btn { return btn{Text: text, Data: "tb:" + data} }
 func (b *Bot) owner(m *telegramMessage, u *telegramUser) bool {
-	return m != nil && u != nil && !u.IsBot && m.SenderChat == nil && m.Chat.Type == "private" && b.cfg.OwnerID > 0 && u.ID == b.cfg.OwnerID && m.Chat.ID == u.ID
+	return m != nil && u != nil && !u.IsBot && m.SenderChat == nil && m.Chat.Type == "private" && b.cfg.IsOwner(u.ID) && m.Chat.ID == u.ID
 }
 func (b *Bot) callback(ctx context.Context, q *callbackQuery) {
 	ok := b.owner(q.Message, &q.From) && strings.HasPrefix(q.Data, "tb:") && len(q.Data) <= 64
@@ -39,18 +39,18 @@ func (b *Bot) callback(ctx context.Context, q *callbackQuery) {
 	defer cancel()
 	_ = b.client.call(short, "answerCallbackQuery", ans, &ack)
 	if ok {
-		if err := b.panel(ctx, q.Message.MessageID, strings.TrimPrefix(q.Data, "tb:")); err != nil {
-			_ = b.replyText(ctx, b.cfg.OwnerID, 0, "面板更新失败，请重新发送 /admin。", false)
+		if err := b.panel(ctx, q.From.ID, q.Message.MessageID, strings.TrimPrefix(q.Data, "tb:")); err != nil {
+			_ = b.replyText(ctx, q.From.ID, 0, "面板更新失败，请重新发送 /admin。", false)
 		}
 	}
 }
-func (b *Bot) panel(ctx context.Context, id int64, action string) error {
+func (b *Bot) panel(ctx context.Context, ownerID, id int64, action string) error {
 	var lines []string
 	var keyboard [][]btn
 	row := func(keys ...btn) { keyboard = append(keyboard, keys) }
 	home := button("‹ 控制台", "home")
 	draw := func() error {
-		payload := map[string]any{"chat_id": b.cfg.OwnerID, "text": strings.Join(lines, "\n"), "reply_markup": map[string]any{"inline_keyboard": keyboard}, "link_preview_options": map[string]bool{"is_disabled": true}}
+		payload := map[string]any{"chat_id": ownerID, "text": strings.Join(lines, "\n"), "reply_markup": map[string]any{"inline_keyboard": keyboard}, "link_preview_options": map[string]bool{"is_disabled": true}}
 		method := "sendMessage"
 		if id > 0 {
 			method = "editMessageText"
@@ -74,7 +74,7 @@ func (b *Bot) panel(ctx context.Context, id int64, action string) error {
 	}
 	parts := strings.Split(action, ":")
 	cmd := parts[0]
-	prefKey := stateAutoTranslateKey(b.cfg.OwnerID, b.cfg.OwnerID)
+	prefKey := stateAutoTranslateKey(ownerID, ownerID)
 	if cmd == "pref" {
 		db, ok := b.state.(*cache.RedisCache)
 		if !ok || len(parts) != 3 {
@@ -159,7 +159,7 @@ func (b *Bot) panel(ctx context.Context, id int64, action string) error {
 					return err
 				}
 				ticket := fmt.Sprintf("%x", buf[:])
-				if err := db.Set(ctx, "tb:form:"+ticket, prefix+fmt.Sprint(b.cfg.OwnerID), 5*time.Minute); err != nil {
+				if err := db.Set(ctx, "tb:form:"+ticket, prefix+fmt.Sprint(ownerID), 5*time.Minute); err != nil {
 					return err
 				}
 				row(btn{Text: label, Web: map[string]string{"url": b.cfg.AdminOrigin + path + "?ticket=" + ticket}})
@@ -242,7 +242,7 @@ func (b *Bot) panel(ctx context.Context, id int64, action string) error {
 			if err := b.translationService.Save(ctx, service.Change{Version: snap.Version, Routes: snap.Routes}); err != nil {
 				return fail(err.Error())
 			}
-			return b.panel(ctx, id, fmt.Sprintf("list:%d", j))
+			return b.panel(ctx, ownerID, id, fmt.Sprintf("list:%d", j))
 		}
 		if r.Channel < 0 || r.Channel >= len(snap.Channels) {
 			return fail("接口已变化，请刷新。")

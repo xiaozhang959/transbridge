@@ -264,7 +264,7 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegramMessage) error
 		name := b.username
 		b.mu.RUnlock()
 		if cmd, _, ok := parseSlashCommand(message.Text, name); ok && cmd == "admin" {
-			return b.panel(ctx, 0, "home")
+			return b.panel(ctx, message.From.ID, 0, "home")
 		}
 	} else if !b.isAllowed(sender.ChatID, sender.UserID, sender.SenderChatID) {
 		return b.replyUnauthorized(ctx, message, sender)

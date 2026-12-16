@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -99,19 +100,22 @@ type TransAPI struct {
 }
 
 type TelegramConfig struct {
-	OwnerID            int64   `yaml:"-"`
-	AdminOrigin        string  `yaml:"-"`
-	ChannelCreation    bool    `yaml:"-"`
-	Enabled            bool    `yaml:"enabled"`
-	BotToken           string  `yaml:"bot_token"`
-	BotUsername        string  `yaml:"bot_username"`
-	WebhookSecret      string  `yaml:"webhook_secret"`
-	AllowedChatIDs     []int64 `yaml:"allowed_chat_ids"`
-	AllowedUserIDs     []int64 `yaml:"allowed_user_ids"`
-	DeleteAfterSeconds int     `yaml:"delete_after_seconds"`
-	PollTimeoutSeconds int     `yaml:"poll_timeout_seconds"`
-	APIBaseURL         string  `yaml:"api_base_url"`
+	OwnerIDs           map[int64]struct{} `yaml:"-"`
+	AdminOrigin        string             `yaml:"-"`
+	ChannelCreation    bool               `yaml:"-"`
+	Enabled            bool               `yaml:"enabled"`
+	BotToken           string             `yaml:"bot_token"`
+	BotUsername        string             `yaml:"bot_username"`
+	WebhookSecret      string             `yaml:"webhook_secret"`
+	AllowedChatIDs     []int64            `yaml:"allowed_chat_ids"`
+	AllowedUserIDs     []int64            `yaml:"allowed_user_ids"`
+	DeleteAfterSeconds int                `yaml:"delete_after_seconds"`
+	PollTimeoutSeconds int                `yaml:"poll_timeout_seconds"`
+	APIBaseURL         string             `yaml:"api_base_url"`
 }
+
+// IsOwner grants management only to IDs explicitly configured for this deployment.
+func (c TelegramConfig) IsOwner(id int64) bool { _, ok := c.OwnerIDs[id]; return id > 0 && ok }
 
 // LoadConfig loads .env.local outside Vercel, then reads YAML and
 // expands ${VAR} placeholders with environment variables.
@@ -148,12 +152,29 @@ func LoadConfig(filename string) (*Config, error) {
 	clearUnexpandedOptionalString(&config.Telegram.BotUsername)
 	clearUnexpandedOptionalString(&config.Telegram.WebhookSecret)
 
-	if raw := strings.TrimSpace(os.Getenv("TELEGRAM_SUPER_ADMIN_ID")); raw != "" {
-		id, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || id <= 0 {
+	single := strings.TrimSpace(os.Getenv("TELEGRAM_SUPER_ADMIN_ID"))
+	rawIDs := strings.TrimSpace(os.Getenv("TELEGRAM_SUPER_ADMIN_IDS"))
+	if rawIDs != "" && single != "" {
+		return nil, fmt.Errorf("set only one of TELEGRAM_SUPER_ADMIN_ID or TELEGRAM_SUPER_ADMIN_IDS")
+	}
+	var ids []int64
+	if rawIDs != "" {
+		if err := json.Unmarshal([]byte(rawIDs), &ids); err != nil || len(ids) == 0 {
+			return nil, fmt.Errorf("TELEGRAM_SUPER_ADMIN_IDS must be a nonempty JSON list of positive integers")
+		}
+	} else if single != "" {
+		id, err := strconv.ParseInt(single, 10, 64)
+		if err != nil {
 			return nil, fmt.Errorf("invalid TELEGRAM_SUPER_ADMIN_ID")
 		}
-		config.Telegram.OwnerID = id
+		ids = []int64{id}
+	}
+	config.Telegram.OwnerIDs = make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 || config.Telegram.IsOwner(id) {
+			return nil, fmt.Errorf("Telegram super admin IDs must be positive and unique")
+		}
+		config.Telegram.OwnerIDs[id] = struct{}{}
 	}
 	if raw := strings.TrimRight(strings.TrimSpace(os.Getenv("TELEGRAM_ADMIN_ORIGIN")), "/"); raw != "" {
 		u, err := url.Parse(raw)

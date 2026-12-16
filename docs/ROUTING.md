@@ -4,9 +4,9 @@
 
 不要沿用旧仓库的 .env。先在签发方轮换机器人 Token、上游 Key、翻译接口访问令牌，再更新部署环境和客户端。检查旧日志、Git 历史及构建产物。此版本不加载旧 .env；Docker Compose 仍可能按工具默认机制读取工作目录的 .env，因此请使用干净目录并显式指定 --env-file。不要让预览实例使用正式机器人、数据或密钥。
 
-## Telegram 超管：只授权一个人
+## Telegram 超管：同级管理员与个人会话
 
-在与机器人的私聊中发送 `/get_user_id` 核对数字 user_id。不要使用用户名、群组 ID，也不要把 Key 发给机器人。将 `TELEGRAM_SUPER_ADMIN_ID` 设置为单个正整数。未设置不开放 Telegram 管理，格式错误拒绝启动。仅这个账号本人私聊可以管理；用户/群白名单只控制翻译权限，不授予管理权。需要私用时，同时设置 `TELEGRAM_ALLOWED_USER_IDS=[你的数字ID]` 和 `TELEGRAM_ALLOWED_CHAT_IDS=[]`。
+在与机器人的私聊中发送 `/get_user_id` 核对数字 user_id。不要使用用户名、群组 ID，也不要把 Key 发给机器人。将 `TELEGRAM_SUPER_ADMIN_IDS` 设置为 JSON 数组，例如 `[123456789,987654321]`。兼容旧版单人变量 `TELEGRAM_SUPER_ADMIN_ID`，两者不能同时设置。未设置不开放 Telegram 管理，格式错误拒绝启动。所有超管拥有相同管理权，共享模型和接口配置；私聊开关、表单票据和会话绑定各自的账号。变更名单后重新部署，已移除账号的会话不再有效。仅名单内的账号本人私聊可管理；用户/群白名单只控制翻译权限，不授予管理权。需要私用时，同时设置 `TELEGRAM_ALLOWED_USER_IDS=[你的数字ID]` 和 `TELEGRAM_ALLOWED_CHAT_IDS=[]`。
 
 发送 `/admin`，在同一条消息内点按钮，不必记命令：
 
@@ -27,7 +27,7 @@ REDIS_TLS=true
 REDIS_PASSWORD=填写新密码
 REDIS_DB=0
 CACHE_TYPES=["memory"]
-TELEGRAM_SUPER_ADMIN_ID=你的数字ID
+TELEGRAM_SUPER_ADMIN_IDS=[你的数字ID,另一位超管的数字ID]
 TELEGRAM_ADMIN_ORIGIN=https://你的正式域名
 CHANNEL_MASTER_KEY=单独生成的随机值，至少32字符
 TELEGRAM_ENABLED=true

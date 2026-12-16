@@ -35,16 +35,16 @@ func (a *App) ownerSession(w http.ResponseWriter, r *http.Request) bool {
 	if o := r.Header.Get("Origin"); o != "" && o != c.AdminOrigin {
 		return deny()
 	}
-	owner := strconv.FormatInt(c.OwnerID, 10)
 	key := func(b string) string {
-		return fmt.Sprintf("tb:web:%s:%x", owner, sha256.Sum256([]byte(c.BotToken+":"+b)))
+		return fmt.Sprintf("tb:web:v2:%x", sha256.Sum256([]byte(c.BotToken+":"+b)))
 	}
 	if r.Method == "POST" && r.URL.Path == "/admin/session" {
 		var in struct{ Init, Ticket string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&in) != nil {
 			return deny()
 		}
-		id, ok := verifyLaunch(in.Init, c)
+		id, ownerID, ok := verifyLaunch(in.Init, c)
+		owner := strconv.FormatInt(ownerID, 10)
 		ticket, err := hex.DecodeString(in.Ticket)
 		if !ok || err != nil || len(ticket) != 24 || !a.state.UseForm(r.Context(), in.Ticket, "web:"+owner, id) {
 			return deny()
@@ -66,7 +66,8 @@ func (a *App) ownerSession(w http.ResponseWriter, r *http.Request) bool {
 		return deny()
 	}
 	v, e := a.state.Get(r.Context(), key(token))
-	if e != nil || v != owner {
+	ownerID, parseErr := strconv.ParseInt(v, 10, 64)
+	if e != nil || parseErr != nil || !c.IsOwner(ownerID) {
 		return deny()
 	}
 	if r.URL.Path == "/admin/logout" && r.Method == "POST" {
@@ -85,7 +86,7 @@ func (a *App) ownerSession(w http.ResponseWriter, r *http.Request) bool {
 func (a *App) registerAdmin(mux *http.ServeMux) {
 	token := strings.TrimSpace(os.Getenv("ADMIN_TOKEN"))
 	c := a.Config.Telegram
-	ownerOnly := c.OwnerID > 0
+	ownerOnly := len(c.OwnerIDs) > 0
 	if ownerOnly && (!c.Enabled || c.AdminOrigin == "" || a.state == nil) {
 		return
 	}
