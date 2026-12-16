@@ -163,7 +163,10 @@ func (b *Bot) panel(ctx context.Context, ownerID, id int64, action string) error
 					return err
 				}
 				suffix := ""
-				if path == "/admin/prompt" {
+				if path == "/admin/access" {
+					path = "/admin/"
+					suffix = "&view=access"
+				} else if path == "/admin/prompt" {
 					path = "/admin/"
 					suffix = "&view=prompt"
 				}
@@ -175,6 +178,9 @@ func (b *Bot) panel(ctx context.Context, ownerID, id int64, action string) error
 			}
 			if err := link("✍️ 翻译提示词", "/admin/prompt", "web:"); err != nil {
 				return fail("无法创建提示词编辑会话")
+			}
+			if err := link("🔐 授权与设置", "/admin/access", "web:"); err != nil {
+				return fail("无法创建授权管理会话")
 			}
 			if b.cfg.ChannelCreation {
 				if err := link("＋ 新增接口", "/tg/channel", ""); err != nil {

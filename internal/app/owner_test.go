@@ -234,6 +234,83 @@ func TestTelegramOwner(t *testing.T) {
 	if save(updated["Version"], info["Default"]) != 200 {
 		t.Fatal("reset")
 	}
+	t.Run("LiveAccess", func(t *testing.T) {
+		call := func(app *App, token, method, body string, want int) map[string]any {
+			t.Helper()
+			r := httptest.NewRequest(method, "https://test.example/admin/access", strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			app.Handler.ServeHTTP(w, r)
+			if w.Code != want {
+				t.Fatalf("status %d want %d", w.Code, want)
+			}
+			var v map[string]any
+			json.Unmarshal(w.Body.Bytes(), &v)
+			return v
+		}
+		call(a, "", "GET", "", 401)
+		call(b, "fake", "PUT", `{}`, 401)
+		view := func() map[string]any { return call(a, session.Bearer, "GET", "", 200) }
+		old := view()["Version"]
+		if !strings.Contains(panel, "授权与设置") || !strings.Contains(other, "view=access") {
+			t.Fatal("buttons")
+		}
+		apply := func(version any, op string, uid, gid, sec int64, status int) {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"Version": version, "Action": op, "User": uid, "Chat": gid, "Seconds": sec})
+			call(b, otherSession.Bearer, "PUT", string(raw), status)
+		}
+		check := func(uid, gid int64, allowed bool) {
+			t.Helper()
+			drain()
+			post(a, "/telegram/webhook", fmt.Sprintf(`{"message":{"message_id":11,"chat":{"type":"group","id":%d},"from":{"id":%d},"text":"/get_group_id"}}`, gid, uid), true)
+			s := drain()
+			if strings.Contains(s, "这个群组的ID") != allowed || (!allowed && !strings.Contains(s, "未获翻译授权")) {
+				t.Fatal(s)
+			}
+		}
+		const group = -5100000001
+		check(123, group, false)
+		check(321, group, true)
+		apply(old, "grant", 0, 4, 0, 400)
+		apply(old, "grant", 0, 0, 0, 400)
+		apply(old, "grant", -1, 0, 0, 400)
+		apply(old, "grant", 1<<52, 0, 0, 400)
+		apply(old, "seconds", 0, 0, 86400, 400)
+		apply(old, "owner", 123, 0, 0, 400)
+		apply(old, "grant", 123, group, 0, 200)
+		check(123, group, true)
+		check(456, group, false)
+		check(123, group-1, false)
+		apply(old, "grant", 0, group, 0, 409)
+		change := func(op string, u, g, s int64) { t.Helper(); apply(view()["Version"], op, u, g, s, 200) }
+		change("revoke", 123, group, 0)
+		check(123, group, false)
+		change("grant", 0, group, 0)
+		check(456, group, true)
+		check(456, group-1, false)
+		change("grant", 456, 0, 0)
+		change("revoke", 0, group, 0)
+		check(456, group, true)
+		check(123, group, false)
+		check(456, group-1, true)
+		change("revoke", 456, 0, 0)
+		check(456, group, false)
+		change("revoke", 321, 0, 0)
+		check(321, group, false)
+		check(333, group, false)
+		if view()["Open"] != false {
+			t.Fatal("last revoke opened bot")
+		}
+		apply(old, "grant", 0, group, 0, 409)
+		change("seconds", 0, 0, 120)
+		if view()["Seconds"] != float64(120) {
+			t.Fatal("delay")
+		}
+		change("grant", 321, 0, 0)
+		check(321, group, true)
+	})
 	good := init(123, 0)
 	endpoint := "https://relay.example/v1"
 	for _, v := range []string{init(321, 0), init(123, 600), good + "x", ""} {

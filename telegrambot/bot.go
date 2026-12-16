@@ -43,8 +43,6 @@ type Bot struct {
 	autoMu        sync.Mutex
 	autoLast      map[userChatKey]int64
 	autoTranslate map[userChatKey]bool
-	allowedChats  map[int64]struct{}
-	allowedUsers  map[int64]struct{}
 }
 
 type userChatKey struct {
@@ -99,17 +97,7 @@ func NewWithState(cfg config.TelegramConfig, translationService *service.Transla
 		lastMessages:       make(map[userChatKey]messageSnapshot),
 		autoLast:           make(map[userChatKey]int64),
 		autoTranslate:      make(map[userChatKey]bool),
-		allowedChats:       make(map[int64]struct{}),
-		allowedUsers:       make(map[int64]struct{}),
 	}
-
-	for _, id := range cfg.AllowedChatIDs {
-		bot.allowedChats[id] = struct{}{}
-	}
-	for _, id := range cfg.AllowedUserIDs {
-		bot.allowedUsers[id] = struct{}{}
-	}
-
 	return bot, nil
 }
 
@@ -267,7 +255,16 @@ func (b *Bot) handleMessage(ctx context.Context, message *telegramMessage) error
 		if cmd, _, ok := parseSlashCommand(message.Text, name); ok && cmd == "admin" {
 			return b.panel(ctx, message.From.ID, 0, "home")
 		}
-	} else if !b.isAllowed(sender.ChatID, sender.UserID, sender.SenderChatID) {
+	}
+	policy, err := b.Access(ctx)
+	if err != nil {
+		return b.replyText(ctx, message.Chat.ID, message.MessageID, "授权配置读取失败，已暂停本次请求，请稍后重试。", false)
+	}
+	ctx = context.WithValue(ctx, accessKey{}, policy)
+	if !b.owner(message, message.From) && !policy.allows(sender.ChatID, sender.UserID, sender.SenderChatID) {
+		if policy.Quiet {
+			return nil
+		}
 		return b.replyUnauthorized(ctx, message, sender)
 	}
 
@@ -512,7 +509,7 @@ func (b *Bot) translateAndReply(ctx context.Context, message *telegramMessage, s
 		cleanup = true
 	}
 	if cleanup && !onVercel() {
-		body += fmt.Sprintf("\n\n"+defaultReplyDeleteNotice, b.cfg.DeleteAfterSeconds)
+		body += fmt.Sprintf("\n\n"+defaultReplyDeleteNotice, b.policy(ctx).Seconds)
 	}
 	replyCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), defaultReplyTimeout)
 	defer stop()
@@ -594,7 +591,7 @@ func (b *Bot) replyText(ctx context.Context, chatID, replyToMessageID int64, tex
 
 func (b *Bot) scheduleDelete(ctx context.Context, chatID, messageID int64) {
 	go func() {
-		timer := time.NewTimer(time.Duration(b.cfg.DeleteAfterSeconds) * time.Second)
+		timer := time.NewTimer(time.Duration(b.policy(ctx).Seconds) * time.Second)
 		defer timer.Stop()
 
 		<-timer.C
@@ -606,26 +603,6 @@ func (b *Bot) scheduleDelete(ctx context.Context, chatID, messageID int64) {
 			log.Printf("delete telegram message failed: %v", err)
 		}
 	}()
-}
-
-func (b *Bot) isAllowed(chatID, userID, senderChatID int64) bool {
-	if len(b.allowedChats) == 0 && len(b.allowedUsers) == 0 {
-		return true
-	}
-
-	if _, ok := b.allowedChats[chatID]; ok {
-		return true
-	}
-	if senderChatID != 0 {
-		if _, ok := b.allowedChats[senderChatID]; ok {
-			return true
-		}
-	}
-	if _, ok := b.allowedUsers[userID]; ok {
-		return true
-	}
-
-	return false
 }
 
 func (b *Bot) recordLastMessage(ctx context.Context, message *telegramMessage) {
@@ -764,7 +741,7 @@ func (b *Bot) autoCommand(ctx context.Context, m *telegramMessage, arg string) e
 		if !group || m.From == nil || m.From.IsBot || m.SenderChat != nil || !b.cfg.IsOwner(m.From.ID) {
 			return reply("仅超级管理员可在群内代管其他用户，请单独发送 /auto 管理自己。")
 		}
-		if !b.isAllowed(m.Chat.ID, target, 0) {
+		if !b.policy(ctx).allows(m.Chat.ID, target, 0) {
 			return reply("该用户或群未获翻译授权，未修改。")
 		}
 	}
@@ -850,9 +827,9 @@ func formatSenderIDMessage(sender senderContext) string {
 
 func formatUnauthorizedMessage(sender senderContext) string {
 	return strings.Join([]string{
-		"⚠️ 当前用户或群组没有权限使用该机器人。",
+		"⚠️ 当前用户或群组未获翻译授权。",
 		formatSenderIDMessage(sender),
-		"请将以上 ID 提供给管理员加入白名单。",
+		"请将以上信息发给超管，私聊机器人打开 /admin → 授权与设置。",
 	}, "\n")
 }
 

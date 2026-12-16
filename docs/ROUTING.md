@@ -1,5 +1,12 @@
 # TransBridge：Vercel + Redis 与 Telegram 超管
 
+## 授权与设置（仅 Telegram 私聊超管）
+
+1. 私聊机器人 `/admin` →「🔐 授权与设置」。将权限提示整段粘入框内，或手动输入数字 ID。默认只授权指定用户在指定群使用；也可选择全局用户或全群，核对范围后确认。不会把普通用户变成超管。
+2. 按 ID 搜索后点「取消授权」，确认后对下一条消息生效。多条规则取并集，取消一条不等于拉黑。取消最后一条不会开放给所有人。超管始终可本人私聊管理，在群里也要满足翻译规则。匿名身份仅按当前会话匹配，不继承代发身份在其他群的授权。
+3. 回复设置支持 10–3600 秒清理延迟和未授权提示/静默。只改变需要清理的新回复；切换静默不会关闭授权检查。
+4. 首次使用从部署白名单和清理秒数初始化。第一次保存（含回复设置）后，整套配置以同一机器人在 Redis 中的永久快照为准。请备份 Redis 并禁用键淘汰，避免状态丢失后回到环境默认。修改冲突请刷新；Redis 读取错误暂停本次翻译。超管账号和服务凭证仍通过部署配置管理。
+
 ## 提示词、代管开关和失败重试
 
 - 超管私聊 `/admin` →「翻译提示词」。可查看、修改、重新读取，或「恢复默认」后保存。两位超管共用 Redis 配置，旧版本保存会被拒绝；新请求和试译即时生效。`{{from}}`、`{{to}}` 替换语言；自动检测时源语言为 auto。`{{input}}` / `{{text}}` 可选，未提供则另附原文与目标语要求。模板上限 8000 字，不要写密钥。修改提示词隔离翻译缓存。默认取 `config/default_prompt.txt`；`PROMPT_DEFAULT_SOURCE=builtin` 忽略旧环境模板，不覆盖已保存的 Redis 自定义版本。
@@ -49,7 +56,7 @@ PROVIDER_1_MODEL_2_NAME=你的备用模型
 TRANSAPI_TOKENS=["新的客户端访问令牌"]
 ```
 
-密钥分别用 openssl rand -hex 32 生成。实际端口以服务商为准。TELEGRAM_ADMIN_ORIGIN 必须是 Mini App 可直接访问的 HTTPS 源，不要带路径。生产与预览使用不同数据库。配置只填入 Vercel Environment Variables，保存后重新部署。没有备用模型请显式留空 PROVIDER_1_MODEL_2_NAME，避免启用预设的备用模型。启动前设置 Telegram 允许的用户或群组；两份白名单都为空时所有人均可使用。没有 TELEGRAM_WEBHOOK_SECRET 时不注册 webhook 路由。先测 /health、/admin/、无签名 POST 被拒绝，再用 setWebhook 配置 HTTPS /telegram/webhook、匹配的 secret_token、allowed_updates=["message","callback_query"]、drop_pending_updates=false；用 getWebhookInfo 回读。注意 Telegram 替换 bot token 后应复查注册状态。Telegram 群隐私模式可能阻止普通消息送达。用测试账号发送 /auto on、普通消息、/auto status、/auto off 验证；仅看 HTTP 200 不等于发信成功。
+密钥分别用 openssl rand -hex 32 生成。实际端口以服务商为准。TELEGRAM_ADMIN_ORIGIN 必须是 Mini App 可直接访问的 HTTPS 源，不要带路径。生产与预览使用不同数据库。配置只填入 Vercel Environment Variables，保存后重新部署。没有备用模型请显式留空 PROVIDER_1_MODEL_2_NAME，避免启用预设的备用模型。启动前设置 Telegram 允许的用户或群组；首次配置且尚无 Redis 快照时，两份白名单都为空代表公开使用。没有 TELEGRAM_WEBHOOK_SECRET 时不注册 webhook 路由。先测 /health、/admin/、无签名 POST 被拒绝，再用 setWebhook 配置 HTTPS /telegram/webhook、匹配的 secret_token、allowed_updates=["message","callback_query"]、drop_pending_updates=false；用 getWebhookInfo 回读。注意 Telegram 替换 bot token 后应复查注册状态。Telegram 群隐私模式可能阻止普通消息送达。用测试账号发送 /auto on、普通消息、/auto status、/auto off 验证；仅看 HTTP 200 不等于发信成功。
 
 ## 常驻部署（已有服务器，长轮询）
 

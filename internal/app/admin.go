@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 	"transbridge/service"
+	"transbridge/telegrambot"
 	"transbridge/translator"
 )
 
@@ -147,6 +149,25 @@ func (a *App) registerAdmin(mux *http.ServeMux) {
 			exp := strconv.FormatInt(time.Now().Unix()+int64(age), 10)
 			http.SetCookie(w, &http.Cookie{Name: "__Host-tb", Value: exp + "." + sign(token, exp), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: age})
 			data = true
+		case "GET /admin/access", "PUT /admin/access":
+			if !ownerOnly || a.TelegramBot == nil || a.state == nil {
+				http.Error(w, "仅限 Telegram 超管", 403)
+				return
+			}
+			if r.Method == "GET" {
+				data, err = a.TelegramBot.Access(r.Context())
+			} else {
+				var in telegrambot.AccessChange
+				if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+					http.Error(w, "授权参数格式错误", 400)
+					return
+				}
+				data, err = a.TelegramBot.UpdateAccess(r.Context(), in)
+			}
+			if errors.Is(err, telegrambot.ErrAccessStore) {
+				http.Error(w, err.Error(), 503)
+				return
+			}
 		case "GET /admin/prompt":
 			data, err = a.translationService.Prompt(r.Context(), a.Config.Prompt.Template)
 		case "PUT /admin/prompt":

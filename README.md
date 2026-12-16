@@ -290,6 +290,8 @@ curl -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
 
 也可以参考 `.env.vercel.example` 手动复制环境变量。
 
+超管私聊 `/admin` →「🔐 授权与设置」：粘贴拒绝提示自动识别 ID，选择仅某人在某群、全局用户或整群授权。可搜索和取消授权、调整清理时间、切换未授权提示与静默。首次保存后使用 Redis 持久配置，下一条消息生效，无需重启。详见 [使用说明](docs/ROUTING.md)。
+
 匿名管理员说明：
 
 - Telegram 的匿名管理员消息可能以 `sender_chat` 形式出现

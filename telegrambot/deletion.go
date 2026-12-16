@@ -40,7 +40,7 @@ func oidc(ctx context.Context) string {
 // No chat text or bot credentials in the queue. Sign the identifiers and
 // deadline so even a forged callback cannot select an arbitrary message.
 func (b *Bot) enqueueDelete(ctx context.Context, client *http.Client, chat, id int64) bool {
-	delay := b.cfg.DeleteAfterSeconds
+	delay := b.policy(ctx).Seconds
 	secret := strings.TrimSpace(b.cfg.WebhookSecret)
 	token := oidc(ctx)
 	if secret == "" || token == "" || id <= 0 || chat == 0 || delay <= 0 || delay >= 86400 {
@@ -82,7 +82,7 @@ func (b *Bot) deferReplyDeletion(ctx context.Context, chat, id int64, translatio
 	defer cancel()
 	notice := "（自动删除未确认，请手动删除）"
 	if b.enqueueDelete(ctx, queueClient, chat, id) {
-		notice = fmt.Sprintf("（预计 %d 秒后自动删除）", b.cfg.DeleteAfterSeconds)
+		notice = fmt.Sprintf("（预计 %d 秒后自动删除）", b.policy(ctx).Seconds)
 	} else {
 		log.Print("delete queue unavailable")
 	}

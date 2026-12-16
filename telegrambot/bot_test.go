@@ -184,7 +184,8 @@ func TestFormatUnauthorizedMessage(t *testing.T) {
 	})
 
 	for _, want := range []string{
-		"没有权限",
+		"未获翻译授权",
+		"/admin → 授权与设置",
 		"chat_id: -100123",
 		"user_id: 123456",
 		"sender_chat_id: -100123",

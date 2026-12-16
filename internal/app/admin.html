@@ -226,6 +226,61 @@
       margin: 6px 0;
       color: #146554;
     }
+
+    #access {
+      max-width: 640px;
+      margin: 0 auto;
+    }
+    #access h2 {
+      font-size: 18px;
+      margin: 0 0 8px;
+    }
+    #access section {
+      padding: 16px;
+      background: white;
+      border: 1px solid #ccded9;
+      border-radius: 15px;
+      margin: 14px 0;
+    }
+    #access input,
+    #access select,
+    #access textarea {
+      font-size: 16px;
+      margin: 4px 0 10px;
+    }
+    #access textarea {
+      display: block;
+      width: 100%;
+      font-family: inherit;
+      border: 1px solid #c9d6d4;
+      border-radius: 9px;
+      resize: vertical;
+      padding: 10px;
+    }
+    #access nav {
+      margin: 8px 0;
+    }
+    #access label {
+      font-size: 14px;
+      color: #445957;
+    }
+    #access .rule {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 0;
+      border-top: 1px solid #e4edeb;
+      overflow-wrap: anywhere;
+      font-variant-numeric: tabular-nums;
+    }
+    #access .rule button {
+      color: #97371e;
+    }
+    #scopeNote {
+      display: block;
+      padding: 10px 0;
+    }
   </style>
   <main>
     <header>
@@ -244,6 +299,65 @@
         autocomplete="current-password"
       /><button class="primary">登录</button>
     </form>
+    <div id="access" hidden>
+      <h1>授权与设置</h1>
+      <nav><b id="accessMode"></b><button id="syncAccess">刷新</button></nav>
+      <p>只管理翻译权限，不授予管理权。保存后，从下一条消息生效。</p>
+      <section>
+        <h2>新增授权</h2>
+        <label for="pasteIds">粘贴机器人发来的权限提示，可自动填写 ID</label>
+        <textarea
+          id="pasteIds"
+          rows="2"
+          placeholder="chat_id: -…&#10;user_id: …"
+          autocomplete="off"
+        ></textarea>
+        <label for="scope">授权范围</label
+        ><select id="scope">
+          <option value="pair">仅此人在此群</option>
+          <option value="user">此用户 · 所有会话</option>
+          <option value="chat">此群 · 全部成员</option>
+        </select>
+        <div id="userField">
+          <label for="grantUser">用户 ID（正数）</label
+          ><input id="grantUser" inputmode="numeric" autocomplete="off" />
+        </div>
+        <div id="chatField">
+          <label for="grantChat">群组 ID（保留负号）</label
+          ><input id="grantChat" type="text" autocomplete="off" />
+        </div>
+        <b id="scopeNote"></b
+        ><button class="primary" id="grant">确认授权</button>
+      </section>
+      <section>
+        <h2>已授权名单</h2>
+        <p>
+          任一规则匹配即可使用。取消一条授权不会覆盖其他规则，也不影响超管私聊。
+        </p>
+        <input
+          id="filterRules"
+          type="search"
+          aria-label="搜索授权"
+          placeholder="按用户或群组 ID 搜索"
+        />
+        <div id="ruleList"></div>
+      </section>
+      <section>
+        <h2>回复设置</h2>
+        <label for="delay">自动清理时间（10–3600 秒）</label
+        ><input
+          id="delay"
+          type="number"
+          min="10"
+          max="3600"
+          inputmode="numeric"
+        />
+        <p>适用于需要清理的新译文和失败提示，已排队的回复不变。</p>
+        <button id="saveDelay">保存时间</button>
+        <nav><b id="denyMode"></b><button id="toggleQuiet"></button></nav>
+        <small>静默后，未授权者不再收到包含 ID 的提醒。</small>
+      </section>
+    </div>
     <section id="panel" hidden>
       <details id="prompts" hidden>
         <summary>翻译提示词</summary>
@@ -294,7 +408,9 @@
     }
     function show(auth) {
       $("login").hidden = auth || ownerOnly;
-      $("panel").hidden = $("out").hidden = !auth;
+      $("panel").hidden = !auth || isAccess;
+      $("access").hidden = !auth || !isAccess;
+      $("out").hidden = !auth;
     }
     async function api(path, method = "GET", data, key) {
       const headers = { "Content-Type": "application/json" };
@@ -495,7 +611,149 @@
         $("restore").disabled = $("refreshPrompt").disabled = false;
       }
     });
+    let acl = null,
+      savingAccess = false;
+    const isAccess =
+      ownerOnly &&
+      new URLSearchParams(location.search).get("view") === "access";
+    function ruleName({ User, Chat }) {
+      return User && Chat
+        ? `用户 ${User} · 仅群 ${Chat}`
+        : User
+          ? `用户 ${User} · 所有会话`
+          : Chat < 0
+            ? `群 ${Chat} · 全部成员`
+            : `私聊 ${Chat}`;
+    }
+    function previewRule() {
+      const scope = $("scope").value,
+        u = $("grantUser").value.trim(),
+        g = $("grantChat").value.trim();
+      $("userField").hidden = scope === "chat";
+      $("chatField").hidden = scope === "user";
+      const r = {
+        User: scope === "chat" ? 0 : Number(u),
+        Chat: scope === "user" ? 0 : Number(g),
+      };
+      const ok =
+        (scope === "chat" || (/^[1-9]\d*$/.test(u) && r.User < 2 ** 52)) &&
+        (scope === "user" || (/^-[1-9]\d*$/.test(g) && -r.Chat < 2 ** 52));
+      $("scopeNote").textContent = ok
+        ? ruleName(r)
+        : "请填写所选范围需要的数字 ID";
+      $("grant").disabled = !ok || savingAccess;
+      return ok ? r : null;
+    }
+    for (const id of ["scope", "grantChat", "grantUser"])
+      $(id).oninput = previewRule;
+    $("pasteIds").oninput = () => {
+      const raw = $("pasteIds").value;
+      const take = (re) => {
+        const m = [...raw.matchAll(re)];
+        return m.length === 1 ? m[0][1] : "";
+      };
+      $("grantChat").value = take(/^\s*chat_id\s*[:：]\s*(-[1-9]\d*)\s*$/gim);
+      $("grantUser").value = take(/^\s*user_id\s*[:：]\s*([1-9]\d*)\s*$/gim);
+      $("scope").value = "pair";
+      previewRule();
+    };
+    function renderRules() {
+      const list = $("ruleList"),
+        q = $("filterRules").value.trim();
+      list.replaceChildren();
+      for (const r of acl.Rules.filter((r) => ruleName(r).includes(q))) {
+        const row = document.createElement("div"),
+          label = document.createElement("span"),
+          btn = document.createElement("button");
+        row.className = "rule";
+        label.textContent = ruleName(r);
+        btn.textContent = "取消授权";
+        btn.onclick = task(async () => {
+          if (confirm(`取消授权：${ruleName(r)}？其他匹配规则仍有效。`))
+            await accessAction("revoke", r, "已取消这条授权");
+        });
+        row.append(label, btn);
+        list.append(row);
+      }
+      if (!list.childElementCount)
+        list.textContent = q
+          ? "没有匹配的授权"
+          : acl.Open
+            ? "当前所有人可用。首次添加将启用白名单。"
+            : "暂无授权，未向公众开放";
+    }
+    $("filterRules").oninput = renderRules;
+    async function accessAction(Action, fields = {}, done = "已刷新") {
+      if (savingAccess) return;
+      savingAccess = true;
+      $("access").inert = true;
+      try {
+        const data = Action
+          ? await api("access", "PUT", {
+              Version: acl.Version,
+              Action,
+              ...fields,
+            })
+          : await api("access");
+        acl = data;
+        $("accessMode").textContent = acl.Open
+          ? "公开使用"
+          : "白名单 · " + acl.Rules.length + " 条授权";
+        if (!Action || Action === "seconds") $("delay").value = acl.Seconds;
+        $("denyMode").textContent = acl.Quiet
+          ? "未授权时：静默"
+          : "未授权时：提示 ID";
+        $("toggleQuiet").textContent = acl.Quiet ? "恢复提示" : "改为静默";
+        if (Action === "grant") {
+          for (const id of [
+            "pasteIds",
+            "grantUser",
+            "grantChat",
+            "filterRules",
+          ])
+            $(id).value = "";
+          $("scope").value = "pair";
+        }
+        renderRules();
+        notice(done, true);
+      } finally {
+        savingAccess = false;
+        $("access").inert = false;
+        previewRule();
+      }
+    }
+    $("grant").onclick = task(async () => {
+      const r = previewRule();
+      if (!r) return;
+      if (
+        confirm(
+          `授权：${ruleName(r)}？` +
+            (acl.Open ? "这会将公开使用改为仅白名单可用。" : ""),
+        )
+      )
+        await accessAction("grant", r, "已授权：" + ruleName(r));
+    });
+    $("syncAccess").onclick = task(() => accessAction());
+    $("saveDelay").onclick = task(() => {
+      const Seconds = $("delay").valueAsNumber;
+      if (!Number.isInteger(Seconds) || Seconds < 10 || Seconds > 3600)
+        throw Error("请填写 10 至 3600 之间的整数");
+      return accessAction(
+        "seconds",
+        { Seconds },
+        `清理时间已更新为 ${Seconds} 秒`,
+      );
+    });
+    $("toggleQuiet").onclick = task(() =>
+      accessAction(acl.Quiet ? "notify" : "quiet", {}, "已更新未授权提示"),
+    );
+
     async function load() {
+      if (isAccess) {
+        show(true);
+        await accessAction(undefined, {}, "");
+        return;
+      }
       snap = await api("routes");
       dirty = false;
       if (snap.Persistent && !promptView) {
@@ -522,6 +780,8 @@
       if (ownerOnly) {
         ownerBearer = "";
         promptView = null;
+        acl = null;
+        $("ruleList").replaceChildren();
         $("template").value = "";
         show(false);
         tg?.close();
@@ -553,7 +813,7 @@
         tg?.expand();
         const ticket = new URLSearchParams(location.search).get("ticket");
         if (!tg?.initData || !ticket)
-          throw Error("请从 Telegram 私聊 /admin 打开模型配置。");
+          throw Error("请从 Telegram 私聊 /admin 重新打开表单。");
         ownerBearer = (
           await api("session", "POST", { init: tg.initData, ticket })
         ).Bearer;
