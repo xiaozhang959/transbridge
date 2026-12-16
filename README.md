@@ -236,7 +236,8 @@ TELEGRAM_BOT_TOKEN=1234567890:your_bot_token
 - `/translate <text>`
 - 回复一条消息后发送 `ts` / `translate` / `翻译`
 - 直接发送 `ts <text>` / `翻译 <text>`
-- `/auto on`、`/auto off`、`/auto status` 控制和查询本会话中自己的自动翻译；`/auto` 切换
+- 单独发送 `/auto on`、`/auto off`、`/auto status` 管理本会话自己的自动翻译；`/auto` 切换。超管可回复群成员消息发送 `/auto on`，或 `/auto 123456 toggle` 代管本群开关。
+- 私聊 `/admin` →「翻译提示词」可编辑或恢复默认模板。翻译失败后有备选时优先换渠道，在同一条消息更新进度和结果；失败提示也会安排自动清理。
 - `/get_user_id`
 - `/get_group_id`
 - `/start`

@@ -187,6 +187,45 @@
         width: 100%;
       }
     }
+    #prompts {
+      margin: 20px 0;
+      background: #fff;
+      border: 1px solid #ccded9;
+      border-radius: 15px;
+      padding: 16px;
+    }
+    #prompts summary {
+      cursor: pointer;
+      font-weight: 650;
+      color: #075e52;
+    }
+    #prompts p {
+      margin: 12px 0;
+      font-size: 14px;
+    }
+    #template {
+      width: 100%;
+      height: clamp(240px, 42vh, 540px);
+      resize: vertical;
+      padding: 12px;
+      color: #172c31;
+      font: 16px/1.55 system-ui;
+      border: 1px solid #bdd1cb;
+      border-radius: 9px;
+    }
+    #template:focus {
+      outline: 2px solid #107a68;
+    }
+    #prompts nav {
+      margin-top: 8px;
+      justify-content: space-between;
+    }
+    #promptStatus {
+      display: block;
+      overflow-wrap: anywhere;
+      margin: 6px 0;
+      color: #146554;
+    }
   </style>
   <main>
     <header>
@@ -206,6 +245,25 @@
       /><button class="primary">登录</button>
     </form>
     <section id="panel" hidden>
+      <details id="prompts" hidden>
+        <summary>翻译提示词</summary>
+        <p>
+          两位超管共享，保存后从下一次翻译起生效。{{from}} 是源语言，{{to}}
+          是目标语言。未写 {{input}} 时，原文会自动附在末尾。
+        </p>
+        <label for="template">请求模板</label> · <small id="length"></small>
+        <textarea
+          id="template"
+          spellcheck="false"
+          autocomplete="off"
+        ></textarea>
+        <nav>
+          <button id="restore">恢复默认</button
+          ><button id="refreshPrompt">重新读取</button
+          ><button class="primary" id="savePrompt">保存提示词</button>
+        </nav>
+        <span role="status" id="promptStatus"></span>
+      </details>
       <h1>翻译路由</h1>
       <p>
         从上到下依次尝试已启用的模型。失败时自动切换，单条最多尝试 3 个模型。
@@ -374,9 +432,78 @@
         });
       });
     }
+    let promptView;
+    function promptChanged() {
+      const value = $("template").value,
+        n = Array.from(value).length;
+      $("length").textContent = `${n} / 8000`;
+      $("savePrompt").disabled =
+        !promptView ||
+        value === promptView.Template ||
+        !value.trim() ||
+        n > 8000;
+      $("promptStatus").textContent =
+        n > 8000
+          ? "提示词过长"
+          : !value.trim()
+            ? "提示词不能为空"
+            : value !== promptView?.Template
+              ? "尚未保存"
+              : "当前生效版本";
+    }
+    function displayPrompt(v) {
+      promptView = v;
+      $("template").value = v.Template;
+      promptChanged();
+    }
+    async function readPrompt() {
+      displayPrompt(await api("prompt"));
+    }
+    $("template").oninput = promptChanged;
+    $("restore").onclick = () => {
+      if (promptView && confirm("将编辑框替换为内置模板？保存后才会生效。")) {
+        $("template").value = promptView.Default;
+        promptChanged();
+      }
+    };
+    $("refreshPrompt").onclick = task(async () => {
+      if (
+        !promptView ||
+        $("template").value === promptView.Template ||
+        confirm("放弃编辑并重新读取？")
+      )
+        await readPrompt();
+    });
+    $("savePrompt").onclick = task(async () => {
+      const field = $("template");
+      field.readOnly = true;
+      $("savePrompt").disabled = true;
+      $("restore").disabled = $("refreshPrompt").disabled = true;
+      try {
+        const saved = await api("prompt", "PUT", {
+          Version: promptView.Version,
+          Template: field.value,
+        });
+        displayPrompt(saved);
+        $("promptStatus").textContent = "已保存，下次翻译生效";
+      } catch (e) {
+        promptChanged();
+        $("promptStatus").textContent = e.message;
+        throw e;
+      } finally {
+        field.readOnly = false;
+        $("restore").disabled = $("refreshPrompt").disabled = false;
+      }
+    });
     async function load() {
       snap = await api("routes");
       dirty = false;
+      if (snap.Persistent && !promptView) {
+        await readPrompt();
+        $("prompts").hidden = false;
+        $("prompts").open =
+          new URLSearchParams(location.search).get("view") === "prompt";
+      }
       show(true);
       $("storage").textContent = snap.Persistent
         ? "Redis · 跨实例共享"
@@ -394,6 +521,8 @@
       await api("logout", "POST", {});
       if (ownerOnly) {
         ownerBearer = "";
+        promptView = null;
+        $("template").value = "";
         show(false);
         tg?.close();
         notice("已退出，请从机器人重新进入。");

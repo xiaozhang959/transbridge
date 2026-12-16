@@ -114,6 +114,7 @@ func (t *OpenAITranslator) TranslateWithContext(ctx context.Context, promptTempl
 	// 构造请求
 	reqBody := openai.ChatCompletionRequest{
 		Model:       t.Model,
+		Stream:      streamSink(ctx) != nil,
 		Messages:    messages,
 		TopP:        t.Top_P,
 		Temperature: t.Temperature,
@@ -139,6 +140,9 @@ func (t *OpenAITranslator) TranslateWithContext(ctx context.Context, promptTempl
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", StatusError(resp.StatusCode)
+	}
+	if emit := streamSink(ctx); emit != nil && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		return readStream(resp.Body, false, emit)
 	}
 	var result openai.ChatCompletionResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
@@ -206,8 +210,8 @@ func marshalTranslationRequest(req openai.ChatCompletionRequest) ([]byte, error)
 		return nil, err
 	}
 
-	// 某些 OpenAI 兼容服务不按标准处理缺省值；这里显式声明非流式。
-	payload["stream"] = false
+	// 某些 OpenAI 兼容服务不按标准处理缺省值；这里显式声明流式开关。
+	payload["stream"] = req.Stream
 	// DeepSeek-V4-Flash 支持关闭思考，翻译场景可减少延迟和无用 token。
 	payload["thinking"] = map[string]string{"type": "disabled"}
 
@@ -229,7 +233,7 @@ func summarizeUpstreamBody(body []byte, limit int) string {
 
 	summary = redactSensitiveFields(summary)
 	summary = strings.Map(func(r rune) rune {
-		if r < 32 && r != '\n' && r != '\t' {
+		if r < 32 && r != '\n' && r != '	' {
 			return ' '
 		}
 		return r

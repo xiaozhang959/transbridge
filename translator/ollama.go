@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 	"transbridge/internal/utils"
 )
@@ -72,7 +73,7 @@ func (t *OllamaTranslator) TranslateWithContext(ctx context.Context, promptTempl
 				Content: prompt,
 			},
 		},
-		Stream: false,
+		Stream: streamSink(ctx) != nil,
 	}
 
 	jsonData, errVar := json.Marshal(reqBody)
@@ -96,6 +97,9 @@ func (t *OllamaTranslator) TranslateWithContext(ctx context.Context, promptTempl
 		return "", StatusError(resp.StatusCode)
 	}
 
+	if emit := streamSink(ctx); emit != nil && strings.Contains(resp.Header.Get("Content-Type"), "ndjson") {
+		return readStream(resp.Body, true, emit)
+	}
 	var ollamaResp OllamaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ollamaResp); err != nil {
 		return "", fmt.Errorf("failed to decode response: %w", err)

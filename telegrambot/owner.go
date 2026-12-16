@@ -162,11 +162,19 @@ func (b *Bot) panel(ctx context.Context, ownerID, id int64, action string) error
 				if err := db.Set(ctx, "tb:form:"+ticket, prefix+fmt.Sprint(ownerID), 5*time.Minute); err != nil {
 					return err
 				}
-				row(btn{Text: label, Web: map[string]string{"url": b.cfg.AdminOrigin + path + "?ticket=" + ticket}})
+				suffix := ""
+				if path == "/admin/prompt" {
+					path = "/admin/"
+					suffix = "&view=prompt"
+				}
+				row(btn{Text: label, Web: map[string]string{"url": b.cfg.AdminOrigin + path + "?ticket=" + ticket + suffix}})
 				return nil
 			}
 			if err := link("⚙ 编辑模型配置", "/admin/", "web:"); err != nil {
 				return fail("无法创建安全会话")
+			}
+			if err := link("✍️ 翻译提示词", "/admin/prompt", "web:"); err != nil {
+				return fail("无法创建提示词编辑会话")
 			}
 			if b.cfg.ChannelCreation {
 				if err := link("＋ 新增接口", "/tg/channel", ""); err != nil {

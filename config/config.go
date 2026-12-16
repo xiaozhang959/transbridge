@@ -1,6 +1,7 @@
 package config
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -11,6 +12,11 @@ import (
 
 	"gopkg.in/yaml.v2"
 )
+
+//go:embed default_prompt.txt
+var defaultPrompt string
+
+func DefaultPrompt() string { return strings.TrimSpace(defaultPrompt) }
 
 type Config struct {
 	Server    ServerConfig     `yaml:"server"`
@@ -144,6 +150,12 @@ func LoadConfig(filename string) (*Config, error) {
 		return nil, err
 	}
 
+	if strings.TrimSpace(config.Prompt.Template) == "${PROMPT_TEMPLATE}" {
+		config.Prompt.Template = os.Getenv("PROMPT_TEMPLATE")
+	}
+	if strings.TrimSpace(config.Prompt.Template) == "" || os.Getenv("PROMPT_DEFAULT_SOURCE") == "builtin" {
+		config.Prompt.Template = DefaultPrompt()
+	}
 	if value, ok := os.LookupEnv("REDIS_TLS"); ok {
 		if parsed, err := strconv.ParseBool(value); err == nil {
 			config.Cache.Redis.TLS = parsed
@@ -322,7 +334,7 @@ func applyDefaultEnvValues() {
 		"REDIS_TLS":                      "false",
 		"REDIS_DB":                       "0",
 		"REDIS_TTL":                      "24h",
-		"PROMPT_TEMPLATE":                "Translate the following {{input}} from {{source_lang}} to {{target_lang}}. Return only the final translation result.",
+		"PROMPT_TEMPLATE":                "",
 		"TRANSAPI_TOKENS":                "[]",
 		"OPENAI_COMPATIBLE_ENABLED":      "false",
 		"OPENAI_COMPATIBLE_PATH":         "/v1",

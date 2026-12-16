@@ -67,6 +67,10 @@ func expandEnvPlaceholders(input string) string {
 		}
 
 		key := submatches[1]
+		// Read multiline instructions after YAML parsing, not as YAML source.
+		if key == "PROMPT_TEMPLATE" {
+			return match
+		}
 		value, ok := os.LookupEnv(key)
 		if !ok {
 			return match

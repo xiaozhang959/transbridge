@@ -202,6 +202,38 @@ func TestTelegramOwner(t *testing.T) {
 	if res.Code != 200 || session.Bearer == "" || routes(session.Bearer) != 200 || webAuth(webInit).Code == 200 {
 		t.Fatal("owner web login or replay failed")
 	}
+	promptAPI := func(app *App, token, method, body string) (int, map[string]string) {
+		r := httptest.NewRequest(method, "https://test.example/admin/prompt", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		app.Handler.ServeHTTP(w, r)
+		var out map[string]string
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	if code, _ := promptAPI(a, "", "GET", ""); code != 401 {
+		t.Fatal("no auth")
+	}
+	code, info := promptAPI(a, session.Bearer, "GET", "")
+	if code != 200 || !strings.Contains(info["Default"], "top-tier translation expert") || !strings.Contains(panel, "提示词") {
+		t.Fatalf("no prompt editor %d", code)
+	}
+	save := func(version, body string) int {
+		v, _ := json.Marshal(map[string]string{"Version": version, "Template": body})
+		code, _ := promptAPI(b, otherSession.Bearer, "PUT", string(v))
+		return code
+	}
+	if save(info["Version"], "   ") != 400 || save(info["Version"], "CUSTOM {{from}} {{to}}") != 200 || save(info["Version"], "stale") != 409 {
+		t.Fatal("save/validation/conflict")
+	}
+	_, updated := promptAPI(a, session.Bearer, "GET", "")
+	if updated["Template"] != "CUSTOM {{from}} {{to}}" {
+		t.Fatal("not shared")
+	}
+	if save(updated["Version"], info["Default"]) != 200 {
+		t.Fatal("reset")
+	}
 	good := init(123, 0)
 	endpoint := "https://relay.example/v1"
 	for _, v := range []string{init(321, 0), init(123, 600), good + "x", ""} {

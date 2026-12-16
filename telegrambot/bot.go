@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -465,52 +466,79 @@ func (b *Bot) translateAndReply(ctx context.Context, message *telegramMessage, s
 	translateCtx, cancel := context.WithTimeout(ctx, defaultTranslateTimeout)
 	defer cancel()
 
-	translation, err := b.translationService.Translate(
-		translateCtx,
-		"",
-		"",
-		b.promptTemplate,
-		sourceText,
-		"auto",
-		detectTargetLanguage(sourceText),
-	)
-	if err != nil {
-		text := fmt.Sprintf("翻译失败：%v", err)
-		if errors.Is(err, context.DeadlineExceeded) {
-			text = "翻译超时：上游模型响应过久，请稍后重试。"
+	chat := message.Chat.ID
+	var id int64
+	var lastEdit time.Time
+	edit := func(c context.Context, body string) error {
+		if id == 0 {
+			sent, e := b.client.sendMessage(c, sendMessageRequest{ChatID: chat, Text: body, ReplyToMessageID: options.ReplyToMessageID, AllowWithoutReply: true})
+			if e == nil {
+				id = sent
+			}
+			return e
 		}
-		replyCtx, replyCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultReplyTimeout)
-		defer replyCancel()
-		return b.replyText(replyCtx, message.Chat.ID, message.MessageID, text, false)
+		var response telegramAPIResponse[telegramMessage]
+		e := b.client.call(c, "editMessageText", map[string]any{"chat_id": chat, "message_id": id, "text": body, "link_preview_options": map[string]bool{"is_disabled": true}}, &response)
+		if e != nil && strings.Contains(e.Error(), "message is not modified") {
+			return nil
+		}
+		return e
 	}
-
-	text := translation
-	if options.AutoDelete && !onVercel() {
-		text = fmt.Sprintf("%s\n\n"+defaultReplyDeleteNotice, translation, b.cfg.DeleteAfterSeconds)
-	}
-
-	replyCtx, replyCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultReplyTimeout)
-	defer replyCancel()
-
-	sentMessageID, err := b.client.sendMessage(replyCtx, sendMessageRequest{
-		ChatID:              message.Chat.ID,
-		Text:                text,
-		ReplyToMessageID:    options.ReplyToMessageID,
-		AllowWithoutReply:   true,
-		DisableNotification: false,
+	translateCtx = service.WithProgress(translateCtx, func(n int, kind, partial string) {
+		body := fmt.Sprintf("第 %d 次翻译失败，正在%s重试…", n, kind)
+		if partial != "" {
+			if time.Since(lastEdit) < 1200*time.Millisecond || len([]rune(partial)) > 3950 {
+				return
+			}
+			body = partial + " ▍"
+			lastEdit = time.Now()
+		}
+		short, stop := context.WithTimeout(translateCtx, 1500*time.Millisecond)
+		defer stop()
+		if e := edit(short, body); e != nil {
+			log.Print("telegram progress update unavailable")
+		}
 	})
+	body, err := b.translationService.Translate(translateCtx, "", "", b.promptTemplate, sourceText, "auto", detectTargetLanguage(sourceText))
+	cleanup := options.AutoDelete || err != nil
 	if err != nil {
-		return err
-	}
-
-	if options.AutoDelete {
-		if onVercel() {
-			b.deferReplyDeletion(ctx, message.Chat.ID, sentMessageID, translation)
-		} else {
-			b.scheduleDelete(ctx, message.Chat.ID, sentMessageID)
+		body = fmt.Sprintf("翻译失败：%v", err)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			body = "翻译超时或中断，请稍后重试。"
 		}
 	}
-
+	if len([]rune(body)) > 4000 {
+		body = "翻译失败：译文超过单条消息长度，请分段发送。"
+		cleanup = true
+	}
+	if cleanup && !onVercel() {
+		body += fmt.Sprintf("\n\n"+defaultReplyDeleteNotice, b.cfg.DeleteAfterSeconds)
+	}
+	replyCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), defaultReplyTimeout)
+	defer stop()
+	if e := edit(replyCtx, body); e != nil {
+		if id == 0 {
+			return e
+		}
+		// Do not strand a stale progress message if the final edit is rejected.
+		stale := id
+		id = 0
+		if onVercel() {
+			b.enqueueDelete(replyCtx, queueClient, chat, stale)
+		} else {
+			b.scheduleDelete(ctx, chat, stale)
+		}
+		if e = edit(replyCtx, body); e != nil {
+			return e
+		}
+	}
+	if cleanup {
+		if onVercel() {
+			b.deferReplyDeletion(ctx, chat, id, body)
+		} else {
+			b.scheduleDelete(ctx, chat, id)
+		}
+	}
 	return nil
 }
 
@@ -696,16 +724,60 @@ func (b *Bot) auto(ctx context.Context, chatID, senderID, messageID int64, actio
 }
 
 func (b *Bot) autoCommand(ctx context.Context, m *telegramMessage, arg string) error {
-	action := strings.ToLower(strings.TrimSpace(arg))
-	switch action {
-	case "", "on", "off", "status":
-	default:
-		return b.replyText(ctx, m.Chat.ID, m.MessageID, "用法：/auto on、/auto off 或 /auto status", false)
+	reply := func(v string) error { return b.replyText(ctx, m.Chat.ID, m.MessageID, v, false) }
+	actor := resolveSender(m).KeyID
+	target := actor
+	action := ""
+	hasAction := false
+	explicit := false
+	for _, part := range strings.Fields(strings.ToLower(arg)) {
+		switch part {
+		case "on", "off", "status", "toggle":
+			if hasAction {
+				return reply("请只选 on / off / toggle / status 之一。")
+			}
+			hasAction = true
+			if part != "toggle" {
+				action = part
+			}
+		default:
+			id, err := strconv.ParseInt(part, 10, 64)
+			if err != nil || id <= 0 || id > 1<<52-1 || explicit {
+				return reply("用法：/auto on、off、toggle、status；超管可回复群成员消息或附数字 ID。")
+			}
+			target = id
+			explicit = true
+		}
 	}
-	enabled, err := b.auto(ctx, m.Chat.ID, resolveSender(m).KeyID, m.MessageID, action)
-	text := "本会话中你的自动翻译：关闭"
+	group := m.Chat.Type == "group" || m.Chat.Type == "supergroup"
+	if group && m.ReplyToMessage != nil {
+		r := m.ReplyToMessage
+		if r.From == nil || r.From.ID <= 0 || r.From.IsBot || r.SenderChat != nil || r.Chat.ID != m.Chat.ID {
+			return reply("请选择本群普通用户的消息，不支持匿名身份或机器人。")
+		}
+		if explicit && target != r.From.ID {
+			return reply("指定的 ID 与回复对象不一致，未修改。")
+		}
+		target = r.From.ID
+	}
+	if target != actor || explicit {
+		if !group || m.From == nil || m.From.IsBot || m.SenderChat != nil || !b.cfg.IsOwner(m.From.ID) {
+			return reply("仅超级管理员可在群内代管其他用户，请单独发送 /auto 管理自己。")
+		}
+		if !b.isAllowed(m.Chat.ID, target, 0) {
+			return reply("该用户或群未获翻译授权，未修改。")
+		}
+	}
+	enabled, err := b.auto(ctx, m.Chat.ID, target, m.MessageID, action)
+	who := "你"
+	if target != actor {
+		who = fmt.Sprintf("用户 %d", target)
+	}
+	text := "本会话中" + who + "的自动翻译："
 	if enabled {
-		text = "本会话中你的自动翻译：开启"
+		text += "开启"
+	} else {
+		text += "关闭"
 	}
 	if _, ok := b.state.(*cache.RedisCache); !ok {
 		text += "（临时状态，实例重启或切换后可能丢失）"
@@ -859,7 +931,8 @@ func startMessage() string {
 		"支持的命令：",
 		"/ts <text> - 翻译指定文本",
 		"/translate <text> - 翻译指定文本",
-		"/auto on | off | status - 开启、关闭或查看本会话中你自己的自动翻译；不带参数切换",
+		"/auto on | off | status - 管理本会话自己的自动翻译；不带参数切换",
+		"群内超管可回复成员消息发送 /auto on、off、toggle 或 status，也可用 /auto 数字ID on。",
 		"/get_user_id - 获取你的用户ID",
 		"/get_group_id - 获取当前群组ID",
 		"",

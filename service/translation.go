@@ -59,6 +59,13 @@ func (s *TranslationService) Translate(ctx context.Context, provider, model, pro
 	if err != nil {
 		return "", err
 	}
+	if s.pool.store != nil {
+		v, e := s.Prompt(ctx, promptTemplate)
+		if e != nil {
+			return "", e
+		}
+		promptTemplate = v.Template
+	}
 	var cacheKey string
 	if s.cache != nil {
 		identity, _ := json.Marshal([]any{s.version(catalog), provider, model, promptTemplate, text})

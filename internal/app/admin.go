@@ -147,6 +147,15 @@ func (a *App) registerAdmin(mux *http.ServeMux) {
 			exp := strconv.FormatInt(time.Now().Unix()+int64(age), 10)
 			http.SetCookie(w, &http.Cookie{Name: "__Host-tb", Value: exp + "." + sign(token, exp), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: age})
 			data = true
+		case "GET /admin/prompt":
+			data, err = a.translationService.Prompt(r.Context(), a.Config.Prompt.Template)
+		case "PUT /admin/prompt":
+			var in service.PromptChange
+			if dec.Decode(&in) != nil {
+				http.Error(w, "提示词格式错误", 400)
+				return
+			}
+			data, err = a.translationService.SavePrompt(r.Context(), a.Config.Prompt.Template, in)
 		case "GET /admin/routes":
 			data, err = a.translationService.Snapshot(r.Context())
 		case "PUT /admin/routes":

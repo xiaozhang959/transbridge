@@ -91,6 +91,11 @@ func (s *TranslationService) Save(ctx context.Context, in Change) error {
 	return s.persist(ctx, c)
 }
 func (s *TranslationService) Probe(ctx context.Context, r translator.Route, prompt string) (Health, error) {
+	v, err := s.Prompt(ctx, prompt)
+	if err != nil {
+		return Health{}, err
+	}
+	prompt = v.Template
 	r.Disabled = false
 	c, e := s.load(ctx)
 	if e != nil {

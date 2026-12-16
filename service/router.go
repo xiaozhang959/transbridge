@@ -100,66 +100,114 @@ func (s *TranslationService) route(ctx context.Context, c catalog, provider, mod
 	id := requestID()
 	reason := "无可用模型，请检查启用状态或稍后重试"
 	n := 0
-	// Keep at most one previously cooling route as a last resort. Never
-	// replay a route that failed during this request.
+	progress, _ := ctx.Value(progressKey{}).(Progress)
+	used := map[translator.Route]bool{}
+	seenChannel := map[int]bool{}
+	var last translator.Route
+	// Scan lazily: a good first choice should cost just one health lookup.
 	type candidate struct {
 		r     translator.Route
 		t     translator.Translator
 		until int64
 	}
-	var standby *candidate
-	rows := c.Routes
-	for i := 0; i <= len(rows); i++ {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		var r translator.Route
-		var t translator.Translator
-		if i == len(rows) {
-			if standby == nil {
-				break
+	coldUsed := false
+	for n < 3 {
+		var same, cold, next *candidate
+		for _, r := range c.Routes {
+			if ctx.Err() != nil {
+				return "", nil, ctx.Err()
 			}
-			r, t = standby.r, standby.t
-			log.Printf("translation id=%s last_resort=true", id)
-		} else {
-			r = rows[i]
-			if r.Disabled || model != "" && model != r.Model {
+			if r.Disabled || used[r] || model != "" && model != r.Model {
 				continue
 			}
-			var e error
-			t, e = s.build(c, r)
-			if e != nil || provider != "" && t.GetProvider() != provider {
+			t, e := s.build(c, r)
+			if e != nil || provider != "" && provider != t.GetProvider() {
 				continue
 			}
-			if h := s.health(ctx, r); h.Until > time.Now().Unix() {
-				if standby == nil || h.Until < standby.until {
-					standby = &candidate{r, t, h.Until}
+			h := s.health(ctx, r)
+			item := &candidate{r, t, h.Until}
+			if h.Until > time.Now().Unix() {
+				if !coldUsed && (cold == nil || h.Until < cold.until) {
+					cold = item
 				}
 				continue
 			}
+			if seenChannel[r.Channel] {
+				if same == nil {
+					same = item
+				}
+				continue
+			}
+			next = item
+			break
+		}
+		if next == nil {
+			next = same
+		}
+		if next == nil && cold != nil {
+			next = cold
+			coldUsed = true
+			log.Printf("translation id=%s last_resort=true", id)
+		}
+		// A single transient failure with no alternative gets one extra try in Telegram only.
+		if next == nil && n == 1 && progress != nil && transient(reason) {
+			if t, e := s.build(c, last); e == nil {
+				next = &candidate{r: last, t: t}
+			}
+		}
+		if next == nil {
+			break
 		}
 		if ctx.Err() != nil {
 			return "", nil, ctx.Err()
 		}
+		attemptCtx := ctx
+		if n > 0 && progress != nil {
+			kind := "切换模型"
+			if next.r.Channel != last.Channel {
+				kind = "切换渠道"
+			} else if next.r == last {
+				kind = "原渠道"
+			}
+			progress(n, kind, "")
+			if next.r == last {
+				select {
+				case <-time.After(450 * time.Millisecond):
+				case <-ctx.Done():
+					return "", nil, ctx.Err()
+				}
+			}
+			attemptCtx = translator.WithStream(ctx, func(v string) { progress(n, kind, v) })
+		}
+		last = next.r
+		used[last] = true
+		seenChannel[last.Channel] = true
 		budget := 24 * time.Second
+		if n < 2 && (len(c.Routes) > n+1 || progress != nil && n == 0) {
+			budget = 9 * time.Second
+		}
 		if deadline, ok := ctx.Deadline(); ok {
 			budget = min(budget, time.Until(deadline))
 		}
-		if i+1 < len(rows) && model == "" {
-			budget = min(budget, 8*time.Second)
-		}
-		out, h := s.attempt(ctx, r, t, id, prompt, text, src, dst, budget)
+		out, h := s.attempt(attemptCtx, last, next.t, id, prompt, text, src, dst, budget)
+		n++
 		if out != "" {
-			return out, t, nil
+			return out, next.t, nil
 		}
 		reason = h.Result
-		n++
-		if n >= 3 {
-			break
-		}
 	}
 	if ctx.Err() != nil {
 		return "", nil, ctx.Err()
 	}
-	return "", nil, fmt.Errorf("%s（尝试 %d 个模型，编号 %s）", reason, n, id)
+	return "", nil, fmt.Errorf("%s（尝试 %d 次，编号 %s）", reason, n, id)
+}
+
+type progressKey struct{}
+type Progress func(failed int, kind, partial string)
+
+func WithProgress(ctx context.Context, fn Progress) context.Context {
+	return context.WithValue(ctx, progressKey{}, fn)
+}
+func transient(reason string) bool {
+	return strings.HasPrefix(reason, "上游 HTTP 5") || reason == "上游 HTTP 408" || reason == "超时" || reason == "空译文" || reason == "响应无效或连接失败"
 }
